@@ -95,3 +95,90 @@ letters a-z after K. There is no `<`, `>` or capital letter yet.
 started from the navigator, and two lessons for the next big port: check
 which assembly a library picks for this CPU, and keep big buffers off the
 stack.
+
+## The machine module
+
+Python on a board is mostly for its pins, so the next step was `machine`.
+It looks like a config switch, but MicroPython splits `machine` in two:
+
+- `extmod/modmachine.c` and `extmod/machine_*.c` are the Python side: the
+  classes, argument parsing, the parts every port shares.
+- Each port supplies the hardware, through `MICROPY_PY_MACHINE_*_INCLUDEFILE`.
+  On the ESP32 that is `ports/esp32/machine_*.c`, about 4,500 lines of
+  ESP-IDF driver code.
+
+The embed package has neither half. The aim was to take both from
+MicroPython, not to write our own: `PWM`, `ADC` and `ADCBlock` are the esp32
+port's files as they are, copied into the package by `Makefile.embed`. So
+is the pin table, which the port's own `make-pins.py` generates. Only `Pin`
+is our copy, `upython/machine_pin.c`. It is the port's file without `irq()`
+and wake from sleep, which need MicroPython's scheduler; those come later.
+`SoftI2C`, `SoftSPI`, `Signal`, `time_pulse_us` and `mem32` come from extmod,
+with the pin HAL copied from the port's `mphalport.h`.
+
+Pins follow MicroPython's own rule: `machine_pin.h` leaves out what the chip
+needs, here flash (26-32), octal PSRAM (33-37) and USB (19, 20). The board's
+display, SD and I2C pins stay usable, as on any ESP32 board.
+
+### The string scan on the wrong compiler
+
+MicroPython finds its interned strings by preprocessing every source. That
+ran on the Mac, and the machine code includes ESP-IDF headers the Mac
+can't read. The scan now runs through the Xtensa compiler with the
+firmware's flags. Setting `CC` did nothing at first: MicroPython's
+`mkenv.mk` builds it from `CROSS_COMPILE`.
+
+The scan then failed on headers the firmware had never needed. LEDC (the
+PWM peripheral) wasn't in the firmware at all, so `exec` now requires the
+ESP-IDF GPIO, LEDC and ADC drivers.
+
+### ESP-IDF 6 against code for 5
+
+The esp32 port targets ESP-IDF 5. This firmware is on 6, and three things
+had moved:
+
+- `soc/ledc_periph.h` is now `hal/ledc_periph.h`, with the same table in it.
+  A one-line header at the old path, `upython/idf6/soc/ledc_periph.h`,
+  includes the new one.
+- `ADC_ATTEN_DB_11` is gone. It was an alias of `ADC_ATTEN_DB_12`, and a
+  define in `mpconfigport.h` brings it back.
+- ESP-IDF headers use the GNU `asm` keyword, so the package moved from
+  `-std=c99` to `-std=gnu99`, as the esp32 port itself builds.
+
+No MicroPython file was edited. The linker then listed exactly what the
+firmware had to export:
+
+```
+build/UPYTHON.ELF: the firmware doesn't export: adc_cali_create_scheme_curve_fitting
+adc_cali_raw_to_voltage adc_oneshot_config_channel ... ledc_periph_signal ledc_set_duty
+... madcblock_obj rtc_gpio_deinit rtc_gpio_is_valid_gpio
+```
+
+That came to 38 ESP-IDF calls, one of them a data table. `madcblock_obj` was
+a reminder that the ADC code needs `ADCBlock`, which owns the two ADC units,
+so that came in as well.
+
+### Giving the hardware back
+
+A program that ends normally can free what it took. A program killed with
+F + Cx can't. Its `main()` never returns, and its task may simply be
+deleted. Then a PWM output keeps running after the program is gone. Worse,
+the ADC unit stays claimed by a handle in unloaded code, so the next
+`ADC()` fails.
+
+The fix copies how `exec` already handles file descriptors. Programs get
+`adc_oneshot_new_unit`, `adc_cali_create_scheme_curve_fitting` and
+`ledc_channel_config` through wrappers in `components/exec/exec_hw.c`. The
+wrappers note each unit, calibration and channel. `program_cleanup()` then
+frees or stops whatever is left, however the program ended. Pins stay as
+the program left them, as in MicroPython.
+
+**Result:** `import machine` works, with `Pin`, `PWM`, `ADC`, `ADCBlock`,
+`SoftI2C`, `SoftSPI`, `Signal`, `time_pulse_us` and `mem8/16/32`, running
+MicroPython's own ESP32 code. `machine_test.py` checks all of it on free
+pins with nothing wired, and passes on the board. That covers read-back,
+pulls, refused flash and PSRAM pins, PWM frequency and duty, an ADC read,
+an empty I2C scan and a pulse timeout. The firmware grew by 18 KB and
+`upython.elf` is 237 KB. Still to come: hardware I2C and SPI, then `Timer`,
+`UART` and `Pin.irq()`.
+

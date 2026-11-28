@@ -4,6 +4,8 @@ OS:
 - unix-like src distribution model (compile, register, open by extension)
 - stream redirect model like /dev/uart > /db/log1.txt, or si5351 > /dev/i2c
 - bash/ssh + run wifi as AP 
+- signal dispatcher + app lifecycle
+- firmware thinning
 
 Extensions:
 - extend external port with SPI
@@ -15,7 +17,7 @@ Extensions:
 
 Apps:
 - network stack
-- graphic plotters, matrix op visualizer? 
+- graphic plotters, matrix op visualizer (alien-game style) 
 - games? actions, arcades, text strategies
 - CLAUDE aceess (get notification, show messages, get simple feedbacks)
 - vector-like companion app
