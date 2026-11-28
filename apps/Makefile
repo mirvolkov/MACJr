@@ -130,6 +130,7 @@ EMBED_CFLAGS := -std=gnu99 -O2 \
   -I $(EMBED_DIR) \
   -I $(EMBED_DIR)/port \
   -I upython/idf6 \
+  -I $(EMBED_DIR)/ulab \
   $(filter -I% -D% '-D% @%,$(FW_FLAGS))
 
 UPHY_SRCS  := upython/main.c upython/mphalport.c
@@ -141,14 +142,23 @@ UPHY_OBJS  := $(patsubst %.c,$(OUT)/obj/%.o,$(UPHY_SRCS))
 # are compiled inside the extmod files of the same names (their
 # INCLUDEFILE); Pin is
 # upython/machine_pin.c (the esp32 port's, without irq for now).
+# ulab (numpy, scipy) is micropython_embed/ulab, up to four levels deep;
+# upython/modnumpy.c names its modules numpy and scipy. Its numpy/io/io.c
+# is only load/save (off: no files in Python here) and wants the VFS headers.
 EMBED_SRCS := $(filter-out $(EMBED_DIR)/port/mphalport.c $(EMBED_DIR)/py/vm.c \
                 $(EMBED_DIR)/ports/esp32/machine_pwm.c $(EMBED_DIR)/ports/esp32/machine_adc.c \
-                $(EMBED_DIR)/ports/esp32/machine_adc_block.c, \
-                $(wildcard $(EMBED_DIR)/*/*.c $(EMBED_DIR)/*/*/*.c))
+                $(EMBED_DIR)/ports/esp32/machine_adc_block.c $(EMBED_DIR)/ulab/numpy/io/io.c, \
+                $(wildcard $(EMBED_DIR)/*/*.c $(EMBED_DIR)/*/*/*.c $(EMBED_DIR)/*/*/*/*.c \
+                           $(EMBED_DIR)/*/*/*/*/*.c))
 EMBED_OBJS := $(patsubst %.c,$(OUT)/obj/%.o,$(EMBED_SRCS)) $(OUT)/obj/upython/vm.o $(OUT)/obj/upython/vm_xtensa.o \
-              $(OUT)/obj/upython/machine_pin.o
+              $(OUT)/obj/upython/machine_pin.o $(OUT)/obj/upython/modnumpy.o
 
-$(OUT)/obj/upython/machine_pin.o: upython/machine_pin.c $(EMBED_SENTINEL)
+# Every object of the package knows qstrs by number (genhdr) and sees the
+# port's settings: a new package or setting rebuilds them all, even files
+# whose own source didn't change.
+$(EMBED_OBJS) $(UPHY_OBJS): $(EMBED_DIR)/genhdr/qstrdefs.generated.h upython/mpconfigport.h
+
+$(OUT)/obj/upython/machine_pin.o $(OUT)/obj/upython/modnumpy.o: $(OUT)/obj/upython/%.o: upython/%.c $(EMBED_SENTINEL)
 	@mkdir -p $(dir $@)
 	$(CC) $(EMBED_CFLAGS) -c $< -o $@
 
@@ -208,7 +218,7 @@ install: all
 install-demo:
 	@test -n "$(CARD)" || { echo "usage: make install-demo CARD=/Volumes/<card>"; exit 1; }
 	mkdir -p "$(CARD)/PY"
-	cp upython/demo.py upython/bench.py "$(CARD)/PY/"
+	cp upython/demo.py upython/bench.py upython/numpy_test.py "$(CARD)/PY/"
 	-command -v dot_clean >/dev/null && dot_clean -m "$(CARD)/PY"
 
 clean:

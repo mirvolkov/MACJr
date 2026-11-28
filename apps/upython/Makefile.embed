@@ -52,6 +52,14 @@ PINS_SRC := $(BUILD)/pins.c
 PINS_HDR := $(BUILD)/genhdr/pins.h
 QSTR_GLOBAL_REQUIREMENTS += $(PINS_HDR)
 
+# ulab (numpy and scipy for MicroPython, vendor/ulab) as a user C module:
+# py.mk reads its code/micropython.mk, which adds its sources to the qstr
+# scan as code/<path>.c. The whole code/ tree goes into micropython_embed/ulab
+# (its own includes are relative to it). Its options: mpconfigport.h.
+ULAB_TOP       := ../../vendor/ulab
+USER_C_MODULES := $(ULAB_TOP)
+SRC_QSTR       += modnumpy.c
+
 include $(MICROPYTHON_TOP)/ports/embed/embed.mk
 
 $(PINS_HDR) $(PINS_SRC): $(TOP)/$(ESP32_PORT)/boards/make-pins.py $(TOP)/$(ESP32_PORT)/boards/pins_prefix.c
@@ -75,3 +83,7 @@ embed-extmod: micropython-embed-package $(PINS_SRC)
 	$(ECHO) "- drivers/bus: $(DRIVERS_BUS)"
 	$(Q)$(MKDIR) -p $(PACKAGE_DIR)/drivers/bus
 	$(Q)$(CP) $(addprefix $(TOP)/drivers/bus/,$(DRIVERS_BUS)) $(PACKAGE_DIR)/drivers/bus
+	$(ECHO) "- ulab"
+	$(Q)$(RM) -rf $(PACKAGE_DIR)/ulab
+	$(Q)$(MKDIR) -p $(PACKAGE_DIR)/ulab
+	$(Q)cd $(ULAB_TOP)/code && find . -name '*.[ch]' | cpio -pd --quiet $(abspath $(PACKAGE_DIR))/ulab

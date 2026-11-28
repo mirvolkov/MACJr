@@ -1,0 +1,129 @@
+# numpy (ulab) check: arrays, broadcasting, reductions, slicing, linalg,
+# fft, polynomials, scipy, plus a few timings. Runs the same on a PC with
+# real numpy (scipy part skipped if it is missing), which is how the
+# expected values were checked. Fits the 40x15 screen; waits for a key.
+import math
+import numpy as np
+try:
+    from time import ticks_ms, ticks_diff
+except ImportError:
+    from time import perf_counter
+    def ticks_ms():
+        return int(perf_counter() * 1000)
+    def ticks_diff(a, b):
+        return a - b
+
+ok = 0
+bad = []
+
+def check(name, cond, got=''):
+    global ok
+    if cond:
+        ok += 1
+    else:
+        bad.append(name)
+        print('BAD %s %s' % (name, got))
+
+def close(a, b, eps=1e-9):
+    return abs(a - b) <= eps * (1 + abs(b))
+
+def allclose(a, b, eps=1e-9):
+    a = a.flatten()
+    b = np.array(b).flatten()
+    return len(a) == len(b) and all(close(float(x), float(y), eps) for x, y in zip(a, b))
+
+# creation, shape, dtype
+a = np.arange(6)
+check('arange', a.tolist() == [0, 1, 2, 3, 4, 5], a)
+m = a.reshape((2, 3))
+check('shape', m.shape == (2, 3), m.shape)
+check('zeros', np.zeros((2, 2)).tolist() == [[0, 0], [0, 0]])
+check('eye', np.eye(3)[1].tolist() == [0, 1, 0])
+l = np.linspace(0, 1, 5)
+check('linspace', allclose(l, [0, .25, .5, .75, 1]), l)
+u8 = np.array([250, 10], dtype=np.uint8)
+check('uint8', (u8 + np.array([10, 10], dtype=np.uint8)).tolist() == [4, 20])
+
+# arithmetic and broadcasting
+f = np.array([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]])
+check('bcast', (f * np.array([1, 10, 100])).tolist() == [[1, 20, 300], [4, 50, 600]])
+check('scalar', (f / 2 + 1)[1].tolist() == [3.0, 3.5, 4.0])
+check('ufunc', allclose(np.sin(np.array([0, math.pi / 2])), [0, 1]))
+check('sqrt', allclose(np.sqrt(f), [math.sqrt(x) for x in range(1, 7)]))
+
+# reductions
+check('sum', np.sum(f) == 21)
+check('sumax', np.sum(f, axis=0).tolist() == [5, 7, 9])
+check('mean', close(np.mean(f), 3.5))
+check('std', close(np.std(f), math.sqrt(35 / 12)), np.std(f))
+check('minmax', np.min(f) == 1 and np.max(f) == 6)
+check('argmax', np.argmax(np.array([3, 9, 2])) == 1)
+
+# slicing, views, boolean masks
+check('slice', f[:, 1].tolist() == [2, 5])
+check('step', a[::2].tolist() == [0, 2, 4])
+v = a[1:4]
+v[0] = 99
+check('view', a[1] == 99)
+check('mask', a[a > 3].tolist() == [99, 4, 5], a[a > 3])
+check('T', f.transpose().shape == (3, 2))
+
+# sorting
+s = np.array([3.0, 1.0, 2.0])
+check('sort', np.sort(s).tolist() == [1, 2, 3])
+check('argsort', np.argsort(s, axis=0).tolist() == [1, 2, 0])
+
+# linear algebra
+A = np.array([[4.0, 1.0], [2.0, 3.0]])
+check('dot', np.dot(A, np.array([1.0, 1.0])).tolist() == [5, 5])
+check('det', close(np.linalg.det(A), 10))
+check('inv', allclose(np.dot(A, np.linalg.inv(A)), [[1, 0], [0, 1]]))
+S = np.array([[2.0, 1.0], [1.0, 2.0]])
+w, _ = np.linalg.eig(S)
+check('eig', allclose(np.sort(w), [1, 3]), w)
+
+# fft: one cosine period over 8 samples has bins 1 and 7 at 4
+x = np.array([math.cos(2 * math.pi * k / 8) for k in range(8)])
+F = abs(np.fft.fft(x))
+check('fft', allclose(F, [0, 4, 0, 0, 0, 0, 0, 4], 1e-9), F)
+
+# polynomials: fit y = 2x^2 - 3x + 1 exactly
+px = np.array([0.0, 1.0, 2.0, 3.0])
+p = np.polyfit(px, 2 * px * px - 3 * px + 1, 2)
+check('polyfit', allclose(p, [2, -3, 1], 1e-6), p)
+check('polyval', close(float(np.polyval(p, 4.0)), 21, 1e-6))
+check('interp', close(float(np.interp(np.array([1.5]), px, px * 2)[0]), 3))
+
+# math module special functions (enabled with ulab)
+check('erf', close(math.erf(1), 0.8427007929497149))
+check('gamma', close(math.gamma(5), 24))
+
+# scipy (on a PC only if installed)
+try:
+    import scipy  # its special and optimize are attributes (ulab, scipy 1.9+)
+    check('sp.erf', close(float(scipy.special.erf(np.array([1.0]))[0]), 0.8427007929497149))
+    r = scipy.optimize.bisect(lambda t: t * t - 2, 0, 2)
+    check('bisect', close(r, math.sqrt(2), 1e-6), r)
+except ImportError:
+    print('no scipy: skipped')
+
+print('numpy: %d ok, %d bad' % (ok, len(bad)))
+
+# timings: element-wise on 10000 floats, 32x32 matrix product, 256-pt fft
+big = np.linspace(0, 1, 10000)
+t = ticks_ms()
+y = np.sin(big) * 2.0 + big
+ms_ew = ticks_diff(ticks_ms(), t)
+M = np.ones((32, 32))
+t = ticks_ms()
+P = np.dot(M, M)
+ms_mm = ticks_diff(ticks_ms(), t)
+check('matmul', P[0, 0] == 32)
+sig = np.linspace(0, 1, 256)
+t = ticks_ms()
+np.fft.fft(sig)
+ms_fft = ticks_diff(ticks_ms(), t)
+print('sin*2+x 10k: %d ms' % ms_ew)
+print('dot 32x32:   %d ms' % ms_mm)
+print('fft 256:     %d ms' % ms_fft)
+input('Enter')

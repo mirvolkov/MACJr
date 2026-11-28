@@ -38,6 +38,13 @@
 /* f-strings: f'{x:.4f}' (off at the BASIC level). */
 #define MICROPY_PY_FSTRINGS             (1)
 
+/* Line numbers in tracebacks (off at the BASIC level): "line 12, in f". */
+#define MICROPY_ENABLE_SOURCE_LINE      (1)
+
+/* __radd__ and the like: 2 * a with a numpy array on the right (off at
+ * the BASIC level). */
+#define MICROPY_PY_REVERSE_SPECIAL_METHODS (1)
+
 /* Integers of any size (2**100, factorials): MicroPython's own MPZ. A
  * result that leaves the small-int range (31 bits) becomes a long int in
  * C; the assembly fast path (vm_xtensa.S) does small ints only and hands
@@ -50,9 +57,9 @@
 /* Stack depth check: main.c sets the limit inside exec's 16 KB stack. */
 #define MICROPY_STACK_CHECK             (1)
 
-/* Math module on; erf/gamma need libm symbols not in firmware exports. */
+/* Math module on, with erf/erfc/gamma/lgamma (exported by the firmware). */
 #define MICROPY_PY_MATH                 (1)
-#define MICROPY_PY_MATH_SPECIAL_FUNCTIONS (0)
+#define MICROPY_PY_MATH_SPECIAL_FUNCTIONS (1)
 #define MICROPY_PY_CMATH                (0)
 
 /* Disable everything that calls errno or makes OS/file syscalls. */
@@ -102,6 +109,17 @@
 /* machine_pin.h's pin table leaves out GPIO 19/20 when the board uses USB
  * (an esp32-port board setting): this one does, for the console and USB. */
 #define CONFIG_USB_CDC_ENABLED          (1)
+
+/* ulab: numpy and scipy (vendor/ulab), as `import numpy as np` (modnumpy.c)
+ * or `from ulab import numpy`. Its defaults (ulab.h: 2 dimensions, complex
+ * arrays, all functions), except load/save/loadtxt/savetxt: they open
+ * files, and this port has no file system in Python. Floats are the
+ * port's doubles. */
+#define MODULE_ULAB_ENABLED             (1)
+#define ULAB_NUMPY_HAS_LOAD             (0)
+#define ULAB_NUMPY_HAS_SAVE             (0)
+#define ULAB_NUMPY_HAS_LOADTXT          (0)
+#define ULAB_NUMPY_HAS_SAVETXT          (0)
 
 /* Keep binary size reasonable. */
 #define MICROPY_PY_BUILTINS_STR_UNICODE (0)

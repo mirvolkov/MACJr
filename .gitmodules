@@ -1,3 +1,6 @@
 [submodule "vendor/micropython"]
 	path = vendor/micropython
 	url = https://github.com/micropython/micropython.git
+[submodule "vendor/ulab"]
+	path = vendor/ulab
+	url = https://github.com/v923z/micropython-ulab.git

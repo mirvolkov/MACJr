@@ -256,6 +256,11 @@ const struct esp_elfsym g_exec_exports[] = {
   ESP_ELFSYM_EXPORT(ldexp),
   ESP_ELFSYM_EXPORT(copysign),
   ESP_ELFSYM_EXPORT(hypot),
+  /* special functions: upython's math.erf/gamma/lgamma and scipy.special */
+  ESP_ELFSYM_EXPORT(erf),
+  ESP_ELFSYM_EXPORT(erfc),
+  ESP_ELFSYM_EXPORT(lgamma),
+  ESP_ELFSYM_EXPORT(tgamma),
 
   /* the hardware for upython's machine module (Pin, PWM, ADC): the ESP-IDF
    * calls MicroPython's esp32 port makes, which it runs as written; what a
