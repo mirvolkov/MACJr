@@ -27,7 +27,8 @@
  * next wait, through sys_exit(), and cleans up like any other. A program
  * that hasn't ended KILL_GRACE_MS later and isn't blocked in a firmware
  * call is computing in a loop: its task is deleted where it stands and
- * exec cleans up after it. Either way the program's descriptors are
+ * exec cleans up after it -- unless it has already ended and is cleaning
+ * up (s_ending), which can take longer than that. Either way the program's descriptors are
  * closed and the ELF unloaded from PSRAM; exit code EXEC_KILLED.
  */
 #include "exec.h"
@@ -78,6 +79,12 @@ static int s_kbd = -1;
 static jmp_buf s_exit_jmp;
 static int s_exit_status;
 static volatile bool s_kill; /* end at the next blocking call */
+/* The program has ended (returned or sys_exit()) and its task is cleaning
+ * up after it: no forced kill from now on. Stopping USB alone can take
+ * longer than KILL_GRACE_MS, and a task deleted in the middle of that
+ * leaves the card lock or the TinyUSB stop half done: the second cleanup
+ * (force_kill's) then waits forever. */
+static volatile bool s_ending;
 static int s_fds[MAX_FDS];   /* the program's open descriptors, -1 = free */
 static esp_elf_t *s_elf;     /* the program loaded, NULL for a built-in */
 static bool s_card_taken;    /* it took the SD card away from the filesystem */
@@ -502,6 +509,7 @@ static int run_main(macjr_tty_t *tty, macjr_main_t entry, int argc, char **argv)
   if (setjmp(s_exit_jmp) == 0) {
     s_exit_status = entry(argc, argv, tty);
   }
+  s_ending = true; /* until the next spawn() */
   program_cleanup();
   return s_exit_status;
 }
@@ -617,6 +625,7 @@ static esp_err_t spawn(macjr_tty_t *tty, const char *path, macjr_main_t entry, i
   /* our own keyboard queue, for the kill chord */
   int kbd = open(KBD_DEV_PATH, O_RDONLY | O_NONBLOCK);
   s_kill = false;
+  s_ending = false;
   /* the task is named after the program ("SI5351_CONTROL"): the log
    * stamps records with it */
   char name[configMAX_TASK_NAME_LEN];
@@ -663,7 +672,8 @@ static esp_err_t spawn(macjr_tty_t *tty, const char *path, macjr_main_t entry, i
         s_kill = true;
       }
     }
-    if (kill_us && esp_timer_get_time() - kill_us > KILL_GRACE_MS * 1000LL && eTaskGetState(task) != eBlocked) {
+    if (kill_us && !s_ending && esp_timer_get_time() - kill_us > KILL_GRACE_MS * 1000LL &&
+        eTaskGetState(task) != eBlocked) {
       force_kill(task, &job);
       break;
     }

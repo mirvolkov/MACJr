@@ -2,7 +2,9 @@
  * USBDRIVE.ELF -- the SD card as a USB drive. The ESP32 and the host must never both write the FAT on
  * the card, so the root directory is read first, the card is unmounted and
  * reopened raw, and only then handed to the host. The file list on screen
- * is therefore the card as it was when the mode started.
+ * is therefore the card as it was when the mode started. Cx ends it:
+ * exec then takes USB down and mounts the card again (eject it on the
+ * host first: to the host that is a pulled cable).
  *
  *   ═══════════[MacJr USB drive]════════════
  *
@@ -15,15 +17,18 @@
  *   notes.txt                          1.2 KB
  */
 #include <dirent.h>
+#include <fcntl.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 #include "esp_log.h"
 #include "macjr.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "keyboard.h"
 #include "sdcard.h"
 #include "usbdev.h"
 
@@ -128,7 +133,7 @@ static void draw_static(const sdmmc_card_t *card) {
       line(8, "\x1b[90m(empty)");
     }
   }
-  line(15, "\x1b[90m Eject on the host before unplugging");
+  line(15, "\x1b[90m Eject on the host, then Cx: back");
 }
 
 static void draw_status(const usbdev_msc_status_t *st, bool usb_ok) {
@@ -148,8 +153,7 @@ static void draw_status(const usbdev_msc_status_t *st, bool usb_ok) {
   macjr_display_flush(s_tty);
 }
 
-/* Never returns: the card stays with the host until the next reboot.
- * This program itself keeps running from PSRAM after the card is gone. */
+/* Until Cx (or a kill): the card is the host's meanwhile. */
 int main(int argc, char *argv[], macjr_tty_t *tty) {
   s_tty = tty;
   list_root();
@@ -167,8 +171,19 @@ int main(int argc, char *argv[], macjr_tty_t *tty) {
   draw_static(card);
   usbdev_msc_status_t last = {0}, now;
   draw_status(&last, usb_ok);
+  int kbd = open(KBD_DEV_PATH, O_RDONLY);
+  if (kbd >= 0) {
+    fcntl(kbd, F_SETFL, O_NONBLOCK);
+  }
   for (;;) {
     vTaskDelay(pdMS_TO_TICKS(REFRESH_MS));
+    uint8_t key;
+    while (kbd >= 0 && read(kbd, &key, 1) == 1) {
+      if (key == SYS_KEY_ESC) {
+        close(kbd);
+        return 0; /* exec stops USB and gives the card back */
+      }
+    }
     usbdev_msc_status(&now);
     if (now.mounted != last.mounted || now.ejected != last.ejected ||
         now.bytes_read != last.bytes_read || now.bytes_written != last.bytes_written) {

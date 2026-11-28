@@ -111,6 +111,7 @@ static const kbd_chord_t s_chords[] = {
     { KEY_MK_F, KEY_MK_A_UP, KEY_MK_F_A_UP, false },
     { KEY_MK_F, KEY_MK_BP, KEY_MK_F_BP, false },
     { KEY_MK_F, KEY_MK_ENTER, KEY_MK_F_ENTER, true },
+    { KEY_MK_F, KEY_MK_SP, KEY_MK_F_SP, false },
 };
 
 typedef struct {

@@ -46,6 +46,8 @@
  * TEXTVIEWER.ELF), Cx goes up a directory. The selection is black on cyan,
  * as in DOS Navigator.
  *
+ * F + С/П runs USB_FLASHDRIVE.ELF from /bin: the SD card as a USB drive.
+ *
  * F + В↑ (Alt+Enter on a USB keyboard) opens the file menu on the
  * selected entry, a window with its name in the top edge; a digit picks:
  *
@@ -105,6 +107,10 @@ static const char *TAG = "boot";
 #define KEY_OPEN KEY_MK_ENTER  /* В↑ */
 #define KEY_BACK KEY_ESC       /* Cx */
 #define KEY_MENU KEY_MK_F_ENTER /* F + В↑: file menu */
+#define KEY_DRIVE KEY_MK_F_SP   /* F + С/П: run USB_DRIVE_PATH */
+
+/* the SD card as a USB drive for the host (apps/usb_flashdrive) */
+#define USB_DRIVE_PATH EXEC_BIN_DIR "/usb_flashdrive.elf"
 
 #define COLS       40
 #define ROW_TOP    1 /* the top edge, with the header fields */
@@ -1205,7 +1211,7 @@ void boot_select(macjr_tty_t *tty, const boot_builtin_t *builtins, int n_builtin
       draw_bottom(tty, &header);
       macjr_display_flush(tty);
     }
-    if (key < 0 || (KBD_IS_CHORD(key) && key != KEY_MENU)) {
+    if (key < 0 || (KBD_IS_CHORD(key) && key != KEY_MENU && key != KEY_DRIVE)) {
       continue;
     }
     if (!s_scan_ok) {
@@ -1244,6 +1250,16 @@ void boot_select(macjr_tty_t *tty, const boot_builtin_t *builtins, int n_builtin
           goto picked;
         }
         break;
+      case KEY_DRIVE: {
+        struct stat st;
+        if (stat(USB_DRIVE_PATH, &st) == 0) {
+          *builtin = NULL;
+          snprintf(path, path_len, "%s", USB_DRIVE_PATH);
+          goto picked;
+        }
+        ESP_LOGW(TAG, "%s not found", USB_DRIVE_PATH);
+        continue;
+      }
       default:
         continue;
     }

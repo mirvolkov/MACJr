@@ -97,6 +97,7 @@ extern "C" {
 #define KEY_MK_F_A_UP   163 /* F and А↑: USB keyboard on / off */
 #define KEY_MK_F_BP     164 /* F and БП: start Wi-Fi */
 #define KEY_MK_F_ENTER  165 /* F and В↑ ("Alt+Enter"): file operations menu */
+#define KEY_MK_F_SP     166 /* F and С/П: the SD card as a USB drive */
 
 /* Chords belong to the system: programs get them too, and skip them. */
 #define KBD_IS_CHORD(code) ((code) >= KEY_MK_F_K)
