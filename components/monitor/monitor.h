@@ -38,8 +38,9 @@ extern "C" {
  * card status, refreshed every second; pressing it again brings `tty`
  * back (macjr_tty_set_front). Programs keep writing to `tty` meanwhile.
  * The notice windows (screenshot, USB keyboard, Wi-Fi) show on `own` too,
- * over a copy of the screen. Call after keyboard_init() and once both
- * ttys exist. */
+ * over a copy of the screen, and so does the list of F + key chords while
+ * F is held alone (0.15 s on, until F is let go or a key comes in). Call
+ * after keyboard_init() and once both ttys exist. */
 esp_err_t monitor_start(macjr_tty_t *tty, macjr_tty_t *own);
 
 /* A screenshot in two steps, so that something can be shown on screen

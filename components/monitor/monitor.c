@@ -10,6 +10,9 @@
  * core's idle task did NOT run since the previous refresh (both counters
  * are esp_timer microseconds, so 32-bit wrap-around cancels out in deltas).
  *
+ * Holding F alone (HELP_HOLD_MS) puts up a window with the F + key
+ * chords over the screen, until F is let go or a key comes in.
+ *
  * Every line fits the 40x15 text screen.
  */
 #include "monitor.h"
@@ -270,10 +273,9 @@ static void draw_stats(const cpu_sample_t *prev, const cpu_sample_t *cur) {
   macjr_display_flush(s_mon);
 }
 
-/* Show the monitor until MONITOR_KEY comes in again on fd. */
+/* Show the monitor until MONITOR_KEY comes in again on fd (non-blocking). */
 static void run_monitor(int fd) {
   s_open = true; /* keys are the monitor's now */
-  fcntl(fd, F_SETFL, O_NONBLOCK);
   draw_static();
   macjr_tty_set_front(s_mon);
   macjr_tty_list_init(&s_list, MON_VIEW_ROW, 2, MON_COLS - 1, MON_VIEW_H, mon_item, NULL);
@@ -306,7 +308,6 @@ static void run_monitor(int fd) {
     vTaskDelay(pdMS_TO_TICKS(POLL_MS));
   }
 
-  fcntl(fd, F_SETFL, 0);
   macjr_tty_set_front(s_tty);
   s_open = false;
 }
@@ -435,9 +436,78 @@ bool monitor_is_open(void) {
   return s_open;
 }
 
+/* ---- F held alone: the chords ------------------------------------------ */
+
+#define HELP_HOLD_MS 150 /* F down this long, alone: the window goes up (a tap is shorter) */
+#define HELP_POLL_MS 20  /* the monitor task's key polling */
+#define HELP_W       32  /* frame included */
+
+/* The F + key chords (keyboard.h), as the window lists them. The font has
+ * no arrows: ↑ ↓ are drawn as ^ v. CP866: А↑ БП В↑ С/П. */
+static const char *const s_help_lines[] = {
+    "K     system monitor",
+    "Cx    kill the program",
+    "^v    screenshot",
+    "\x80^    USB keyboard on/off",
+    "\x81\x8F    Wi-Fi on/off",
+    "\x82^    file menu *",
+    "\x91/\x8F   SD card as USB drive *",
+};
+#define HELP_LINES ((int)(sizeof(s_help_lines) / sizeof(s_help_lines[0])))
+
+static bool s_help;           /* the window is up */
+static bool s_help_armed;     /* F is down, no key came since it went down */
+static TickType_t s_help_down; /* when F went down */
+
+/* Put the window up over the program's screen, on the monitor's tty. The
+ * monitor isn't "open" (s_open): programs keep getting their keys. */
+static void help_show(void) {
+  macjr_tty_screen_t *shown = macjr_tty_save_screen(s_tty);
+  if (!shown) {
+    return;
+  }
+  macjr_tty_restore_screen(s_mon, shown);
+  macjr_tty_window_t win;
+  macjr_tty_window_center(s_mon, &win, HELP_W, HELP_LINES + 3);
+  macjr_tty_window_draw(s_mon, &win, "F + key");
+  for (int i = 0; i < HELP_LINES; i++) {
+    macjr_tty_window_text(s_mon, &win, i, "97", false, s_help_lines[i]);
+  }
+  macjr_tty_window_text(s_mon, &win, HELP_LINES, "37", false, "* in the boot menu only");
+  macjr_display_flush(s_mon);
+  macjr_tty_set_front(s_mon);
+  s_help = true;
+}
+
+static void help_hide(void) {
+  if (s_help) {
+    macjr_tty_set_front(s_tty);
+    s_help = false;
+  }
+}
+
+/* Between keys: up after F is held alone for HELP_HOLD_MS, down when it
+ * is let go. */
+static void help_poll(void) {
+  bool f_down = keyboard_key_down(KEY_MK_F);
+  if (!f_down) {
+    help_hide();
+    s_help_armed = false;
+    s_help_down = 0;
+    return;
+  }
+  if (!s_help_down) { /* F just went down */
+    s_help_down = xTaskGetTickCount();
+    s_help_armed = true;
+  }
+  if (s_help_armed && !s_help && !s_open && xTaskGetTickCount() - s_help_down >= pdMS_TO_TICKS(HELP_HOLD_MS)) {
+    help_show();
+  }
+}
+
 static void monitor_task(void *arg) {
   (void)arg;
-  int fd = open(KBD_DEV_PATH, O_RDONLY);
+  int fd = open(KBD_DEV_PATH, O_RDONLY | O_NONBLOCK);
   if (fd < 0) {
     ESP_LOGE(TAG, "open %s failed: errno %d", KBD_DEV_PATH, errno);
     vTaskDelete(NULL);
@@ -445,9 +515,15 @@ static void monitor_task(void *arg) {
   }
   for (;;) {
     uint8_t key;
-    if (read(fd, &key, 1) != 1) { /* blocks */
+    if (read(fd, &key, 1) != 1) {
+      help_poll();
+      vTaskDelay(pdMS_TO_TICKS(HELP_POLL_MS));
       continue;
     }
+    /* any key, a chord included: the F window goes first (not in a
+     * screenshot), and doesn't come back until F is pressed again */
+    help_hide();
+    s_help_armed = false;
     if (key == MONITOR_KEY && s_enabled) {
       run_monitor(fd);
     } else if (key == SCREENSHOT_KEY) {
