@@ -123,6 +123,16 @@
 #define ULAB_NUMPY_HAS_LOADTXT          (0)
 #define ULAB_NUMPY_HAS_SAVETXT          (0)
 
+/* Fast paths with esp-dsp (ulab_fast.c), called from hooks ulab.patch puts
+ * into ulab. A hook returns false for what it doesn't take (not float32,
+ * not dense), and ulab goes on with its own loop. */
+#include <stdbool.h>
+#include <stddef.h>
+struct _ndarray_obj_t;
+/* np.dot: out[m][k] = a[m][n] * b[n][k] */
+bool ulab_dot_fast(struct _ndarray_obj_t *a, struct _ndarray_obj_t *b, float *out, size_t m, size_t n, size_t k);
+#define ULAB_DOT_HOOK                   ulab_dot_fast
+
 /* Keep binary size reasonable. */
 #define MICROPY_PY_BUILTINS_STR_UNICODE (0)
 #define MICROPY_ERROR_REPORTING         (MICROPY_ERROR_REPORTING_TERSE)

@@ -6,5 +6,5 @@ idf_component_register(
   INCLUDE_DIRS "." "../../sdk/include"
   REQUIRES display keyboard monitor sdcard esp_timer spi_flash db logdev mic sdr usbdev png ir net speaker pthread vfs devfs fatfs wear_levelling
            esp_driver_gpio esp_driver_ledc esp_adc # for upython's machine module (exports.c)
-  PRIV_REQUIRES espressif__elf_loader
+  PRIV_REQUIRES espressif__elf_loader espressif__esp-dsp # esp-dsp: numpy fast paths for upython (exports.c)
 )

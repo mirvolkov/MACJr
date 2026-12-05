@@ -1,0 +1,15 @@
+--- a/numpy/transform.c
++++ b/numpy/transform.c
+@@ -390,6 +390,12 @@
+     ndarray_obj_t *results = ndarray_new_dense_ndarray(ndim, shape, NDARRAY_FLOAT);
+     mp_float_t *rarray = (mp_float_t *)results->array;
+ 
++#ifdef ULAB_DOT_HOOK
++    // the port's fast path (MACJr: esp-dsp); false: the loop below
++    if(ULAB_DOT_HOOK(m1, m2, rarray, shape1, m1->shape[ULAB_MAX_DIMS - 1], shape2)) {
++        rarray += shape1 * shape2;
++    } else
++#endif
+     for(size_t i=0; i < shape1; i++) { // rows of m1
+         for(size_t j=0; j < shape2; j++) { // columns of m2
+             mp_float_t dot = 0.0;

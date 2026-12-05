@@ -50,6 +50,9 @@ extern long long __lshrdi3(long long, int);
 #include "esp_rom_sys.h"
 #include "hal/ledc_periph.h"
 #include "esp_system.h"
+/* upython's numpy fast paths (apps/upython/ulab_fast.c) */
+#include "dsps_dotprod.h"
+#include "dspm_mult.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -295,6 +298,11 @@ const struct esp_elfsym g_exec_exports[] = {
   ESP_ELFSYM_EXPORT(erfcf),
   ESP_ELFSYM_EXPORT(lgammaf),
   ESP_ELFSYM_EXPORT(tgammaf),
+
+  /* esp-dsp, for upython's numpy fast paths (apps/upython/ulab_fast.c):
+   * the ESP32-S3 versions, which fall back to plain FPU code themselves */
+  ESP_ELFSYM_EXPORT(dspm_mult_f32_aes3),
+  ESP_ELFSYM_EXPORT(dsps_dotprod_f32_aes3),
 
   /* the hardware for upython's machine module (Pin, PWM, ADC): the ESP-IDF
    * calls MicroPython's esp32 port makes, which it runs as written; what a

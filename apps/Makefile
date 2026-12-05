@@ -143,7 +143,8 @@ UPHY_OBJS  := $(patsubst %.c,$(OUT)/obj/%.o,$(UPHY_SRCS))
 # INCLUDEFILE); Pin is
 # upython/machine_pin.c (the esp32 port's, without irq for now).
 # ulab (numpy, scipy) is micropython_embed/ulab, up to four levels deep;
-# upython/modnumpy.c names its modules numpy and scipy. Its numpy/io/io.c
+# upython/modnumpy.c names its modules numpy and scipy; upython/ulab_fast.c
+# has the esp-dsp fast paths ulab.patch hooks in. Its numpy/io/io.c
 # is only load/save (off: no files in Python here) and wants the VFS headers.
 EMBED_SRCS := $(filter-out $(EMBED_DIR)/port/mphalport.c $(EMBED_DIR)/py/vm.c \
                 $(EMBED_DIR)/ports/esp32/machine_pwm.c $(EMBED_DIR)/ports/esp32/machine_adc.c \
@@ -151,14 +152,14 @@ EMBED_SRCS := $(filter-out $(EMBED_DIR)/port/mphalport.c $(EMBED_DIR)/py/vm.c \
                 $(wildcard $(EMBED_DIR)/*/*.c $(EMBED_DIR)/*/*/*.c $(EMBED_DIR)/*/*/*/*.c \
                            $(EMBED_DIR)/*/*/*/*/*.c))
 EMBED_OBJS := $(patsubst %.c,$(OUT)/obj/%.o,$(EMBED_SRCS)) $(OUT)/obj/upython/vm.o $(OUT)/obj/upython/vm_xtensa.o \
-              $(OUT)/obj/upython/machine_pin.o $(OUT)/obj/upython/modnumpy.o
+              $(OUT)/obj/upython/machine_pin.o $(OUT)/obj/upython/modnumpy.o $(OUT)/obj/upython/ulab_fast.o
 
 # Every object of the package knows qstrs by number (genhdr) and sees the
 # port's settings: a new package or setting rebuilds them all, even files
 # whose own source didn't change.
 $(EMBED_OBJS) $(UPHY_OBJS): $(EMBED_DIR)/genhdr/qstrdefs.generated.h upython/mpconfigport.h
 
-$(OUT)/obj/upython/machine_pin.o $(OUT)/obj/upython/modnumpy.o: $(OUT)/obj/upython/%.o: upython/%.c $(EMBED_SENTINEL)
+$(OUT)/obj/upython/machine_pin.o $(OUT)/obj/upython/modnumpy.o $(OUT)/obj/upython/ulab_fast.o: $(OUT)/obj/upython/%.o: upython/%.c $(EMBED_SENTINEL)
 	@mkdir -p $(dir $@)
 	$(CC) $(EMBED_CFLAGS) -c $< -o $@
 

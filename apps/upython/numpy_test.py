@@ -89,6 +89,46 @@ S = np.array([[2.0, 1.0], [1.0, 2.0]])
 w, _ = np.linalg.eig(S)
 check('eig', allclose(np.sort(w), [1, 3]), w)
 
+# np.dot against plain Python, through every path: esp-dsp's S3 one (sizes
+# multiple of 4), its FPU one (any size), the vector dot product, and
+# ulab's own loop for what isn't dense (a column slice, a transpose)
+def pydot(a, b):
+    a = a.tolist()
+    b = b.tolist()
+    a2 = isinstance(a[0], list)
+    b2 = isinstance(b[0], list)
+    A = a if a2 else [a]
+    B = b if b2 else [[x] for x in b]
+    C = [[sum(A[i][s] * B[s][j] for s in range(len(B))) for j in range(len(B[0]))] for i in range(len(A))]
+    if a2 and b2:
+        return C
+    if a2 or b2:
+        return [x for row in C for x in row]
+    return C[0][0]
+
+def mat(r, c, k=1.0):
+    return np.array([[k * (i * c + j + 1) / (r * c) - 0.3 for j in range(c)] for i in range(r)])
+
+def dotcheck(name, a, b):
+    got = np.dot(a, b)
+    ref = pydot(a, b)
+    if isinstance(ref, list):
+        check(name, allclose(got, ref), got)
+    else:
+        check(name, close(float(got), ref), got)
+
+M8 = mat(8, 8)
+dotcheck('dot 4x8 8x4', mat(4, 8), mat(8, 4, 2.0))
+dotcheck('dot 3x5 5x7', mat(3, 5), mat(5, 7, -1.5))
+dotcheck('dot 2-D 1-D', mat(6, 4), np.linspace(1, 2, 4))
+dotcheck('dot 1-D 2-D', np.linspace(1, 2, 5), mat(5, 3))
+dotcheck('dot vec 16', np.linspace(-1, 1, 16), np.linspace(2, 3, 16))
+dotcheck('dot vec 10', np.linspace(-1, 1, 10), np.linspace(2, 3, 10))
+dotcheck('dot rows', M8[1:5, :], M8)    # dense, starts one row in
+dotcheck('dot cols', M8[:, 1:5], mat(4, 2))  # not dense: ulab's loop
+dotcheck('dot T', M8.transpose(), M8)
+dotcheck('dot vec step', M8[0, ::2], np.linspace(0, 1, 4))
+
 # fft: one cosine period over 8 samples has bins 1 and 7 at 4
 x = np.array([math.cos(2 * math.pi * k / 8) for k in range(8)])
 F = abs(np.fft.fft(x))
