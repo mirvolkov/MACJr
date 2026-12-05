@@ -16,6 +16,12 @@ except ImportError:
 ok = 0
 bad = []
 
+# Python's float here is float32 (about 7 digits), a PC's is float64: the
+# tolerances follow it
+DOUBLE = 1.0 + 2.0 ** -30 != 1.0
+EPS = 1e-9 if DOUBLE else 1e-5
+EPS_FIT = 1e-6 if DOUBLE else 1e-3  # polyfit, bisect: more steps, more error
+
 def check(name, cond, got=''):
     global ok
     if cond:
@@ -24,10 +30,11 @@ def check(name, cond, got=''):
         bad.append(name)
         print('BAD %s %s' % (name, got))
 
-def close(a, b, eps=1e-9):
+def close(a, b, eps=None):
+    eps = EPS if eps is None else eps
     return abs(a - b) <= eps * (1 + abs(b))
 
-def allclose(a, b, eps=1e-9):
+def allclose(a, b, eps=None):
     a = a.flatten()
     b = np.array(b).flatten()
     return len(a) == len(b) and all(close(float(x), float(y), eps) for x, y in zip(a, b))
@@ -85,13 +92,13 @@ check('eig', allclose(np.sort(w), [1, 3]), w)
 # fft: one cosine period over 8 samples has bins 1 and 7 at 4
 x = np.array([math.cos(2 * math.pi * k / 8) for k in range(8)])
 F = abs(np.fft.fft(x))
-check('fft', allclose(F, [0, 4, 0, 0, 0, 0, 0, 4], 1e-9), F)
+check('fft', allclose(F, [0, 4, 0, 0, 0, 0, 0, 4]), F)
 
 # polynomials: fit y = 2x^2 - 3x + 1 exactly
 px = np.array([0.0, 1.0, 2.0, 3.0])
 p = np.polyfit(px, 2 * px * px - 3 * px + 1, 2)
-check('polyfit', allclose(p, [2, -3, 1], 1e-6), p)
-check('polyval', close(float(np.polyval(p, 4.0)), 21, 1e-6))
+check('polyfit', allclose(p, [2, -3, 1], EPS_FIT), p)
+check('polyval', close(float(np.polyval(p, 4.0)), 21, EPS_FIT))
 check('interp', close(float(np.interp(np.array([1.5]), px, px * 2)[0]), 3))
 
 # math module special functions (enabled with ulab)
@@ -103,11 +110,11 @@ try:
     import scipy  # its special and optimize are attributes (ulab, scipy 1.9+)
     check('sp.erf', close(float(scipy.special.erf(np.array([1.0]))[0]), 0.8427007929497149))
     r = scipy.optimize.bisect(lambda t: t * t - 2, 0, 2)
-    check('bisect', close(r, math.sqrt(2), 1e-6), r)
+    check('bisect', close(r, math.sqrt(2), EPS_FIT), r)
 except ImportError:
     print('no scipy: skipped')
 
-print('numpy: %d ok, %d bad' % (ok, len(bad)))
+print('numpy: %d ok, %d bad (float%d)' % (ok, len(bad), 64 if DOUBLE else 32))
 
 # timings: element-wise on 10000 floats, 32x32 matrix product, 256-pt fft
 big = np.linspace(0, 1, 10000)

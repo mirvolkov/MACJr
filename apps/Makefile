@@ -218,7 +218,7 @@ install: all
 install-demo:
 	@test -n "$(CARD)" || { echo "usage: make install-demo CARD=/Volumes/<card>"; exit 1; }
 	mkdir -p "$(CARD)/PY"
-	cp upython/demo.py upython/bench.py upython/numpy_test.py "$(CARD)/PY/"
+	cp upython/demo.py upython/bench.py upython/bench_np.py upython/numpy_test.py "$(CARD)/PY/"
 	-command -v dot_clean >/dev/null && dot_clean -m "$(CARD)/PY"
 
 clean:

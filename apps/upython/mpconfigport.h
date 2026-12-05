@@ -51,8 +51,10 @@
  * such results back. */
 #define MICROPY_LONGINT_IMPL            (MICROPY_LONGINT_IMPL_MPZ)
 
-/* Double-precision float — matches the MK-52's 8-digit BCD mantissa. */
-#define MICROPY_FLOAT_IMPL              (MICROPY_FLOAT_IMPL_DOUBLE)
+/* Single-precision float (about 7 significant digits): the ESP32-S3's FPU
+ * does float32 in hardware, doubles only in software (libgcc), many times
+ * slower. This is Python's float and the dtype of numpy's float arrays. */
+#define MICROPY_FLOAT_IMPL              (MICROPY_FLOAT_IMPL_FLOAT)
 
 /* Stack depth check: main.c sets the limit inside exec's 16 KB stack. */
 #define MICROPY_STACK_CHECK             (1)
@@ -114,7 +116,7 @@
  * or `from ulab import numpy`. Its defaults (ulab.h: 2 dimensions, complex
  * arrays, all functions), except load/save/loadtxt/savetxt: they open
  * files, and this port has no file system in Python. Floats are the
- * port's doubles. */
+ * port's float32. */
 #define MODULE_ULAB_ENABLED             (1)
 #define ULAB_NUMPY_HAS_LOAD             (0)
 #define ULAB_NUMPY_HAS_SAVE             (0)
