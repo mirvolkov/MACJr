@@ -34,18 +34,34 @@ esp_err_t usbdev_start(usbdev_mode_t mode);
  * hadn't written yet is lost. Does nothing if USB isn't up. */
 void usbdev_stop(void);
 
-/* USB keyboard: the OTG port as a USB host (TinyUSB HID), so a USB
- * keyboard plugged into it types into /dev/kbrd (keyboard_inject(); the
- * mapping is in usb_kbd.c). The keyboard needs 5 V on VBUS, which the port
- * doesn't supply by itself. ESP_ERR_INVALID_STATE while the port is in use
- * (a USB drive or microphone). usbdev_stop() leaves it alone. */
-esp_err_t usb_kbd_start(void);
+/* USB host: the OTG port as a host for one device (no hub). What is
+ * plugged in is told by its descriptors; a USB keyboard types into
+ * /dev/kbrd (keyboard_inject(); the mapping is in usb_kbd.c), a flash drive
+ * or a camera is only recognised so far. The device needs 5 V on VBUS,
+ * which the port doesn't supply by itself. */
+typedef enum {
+  USB_HOST_OFF,   /* host mode is down */
+  USB_HOST_EMPTY, /* up, nothing plugged in (or not recognised yet) */
+  USB_HOST_KBRD,  /* a keyboard */
+  USB_HOST_FLASH, /* a mass-storage device: a flash drive, a card reader */
+  USB_HOST_CAM,   /* a video device: a webcam */
+  USB_HOST_OTHER, /* something else */
+} usb_host_dev_t;
+
+/* ESP_ERR_INVALID_STATE while the port is in use (a USB drive or
+ * microphone). usbdev_stop() leaves the host alone. */
+esp_err_t usb_host_start(void);
 
 /* Back to USB-Serial-JTAG, as usbdev_stop() is for the device modes. */
-void usb_kbd_stop(void);
+void usb_host_stop(void);
 
-bool usb_kbd_active(void);    /* host mode is up */
-bool usb_kbd_connected(void); /* and a keyboard is plugged in */
+bool usb_host_active(void);          /* host mode is up */
+usb_host_dev_t usb_host_device(void); /* and what is plugged in */
+
+/* `cb` hears of every change of usb_host_device(), from the task that made
+ * it (the TinyUSB task for plugging in and out). One listener; NULL none. */
+typedef void (*usb_host_cb_t)(usb_host_dev_t dev);
+void usb_host_set_cb(usb_host_cb_t cb);
 
 /* The card the USB drive exposes, opened raw (sdcard_open_raw). */
 void usbdev_msc_set_card(sdmmc_card_t *card);

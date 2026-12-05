@@ -48,6 +48,16 @@ void macjr_display_flush(macjr_tty_t *tty);
  * switches to it and back. */
 macjr_tty_t *macjr_tty_set_front(macjr_tty_t *tty);
 
+/* A status badge in the display's bottom-right corner, "[label]" ending
+ * one cell short of the last column (so on a frame: ═[label]═╝). It isn't
+ * in any tty's cells: it is drawn over the bottom row of whichever tty is
+ * shown, and moves with the front (programs, screenshots don't see it).
+ * `label` is plain CP866 (at most MACJR_TTY_BADGE_MAX chars), drawn in ANSI
+ * color `fg` (0-15) on black, the brackets grey. NULL or "" takes it away.
+ * Redraws the bottom row of the tty in front at once. */
+#define MACJR_TTY_BADGE_MAX 14
+void macjr_tty_set_badge(const char *label, uint8_t fg);
+
 /* Copy of the whole console (cells, cursor, colors) for overlays such as the
  * system monitor: save it, draw something else, then restore it. */
 typedef struct macjr_tty_screen macjr_tty_screen_t;

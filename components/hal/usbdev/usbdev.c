@@ -1,8 +1,8 @@
 /*
  * USB OTG port bring-up: PHY on the internal OTG controller, TinyUSB stack
  * and the task that runs it, as a device (usbdev_start: the host sees
- * g_usbdev_mode, usb_descriptors.c) or as a host (usb_kbd.c: a USB
- * keyboard). One role at a time; each stops only its own.
+ * g_usbdev_mode, usb_descriptors.c) or as a host (usb_host.c: a USB
+ * keyboard, flash drive, camera). One role at a time; each stops only its own.
  */
 #include "usbdev_priv.h"
 
@@ -117,7 +117,7 @@ esp_err_t usbdev_start(usbdev_mode_t mode) {
 
 void usbdev_stop(void) {
   if (!usb_port_role_is(TUSB_ROLE_DEVICE)) {
-    return; /* down, or a USB keyboard: not ours to stop */
+    return; /* down, or the USB host: not ours to stop */
   }
   tud_disconnect();
   usbdev_msc_set_card(NULL); /* waits for a transfer under way */

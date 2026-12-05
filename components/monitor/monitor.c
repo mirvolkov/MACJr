@@ -230,7 +230,9 @@ static void mon_item(int index, char *text, size_t len, void *ctx) {
  *
  *   ╔═════════[MacJr system monitor]═════════╗
  *   ║ ...                                    ▲
- *   ╚═[F+K close  P->x x->P scroll]══════════╝ */
+ *   ╚═[F+K close  P->x x->P]═════════════════╝
+ *
+ * (the hint stays clear of the USB badge in the bottom-right corner) */
 #define MON_COLS     40
 #define COLOR_FRAME  "\x1b[0;37m"
 #define COLOR_TITLE  "\x1b[0;97;40m"
@@ -262,7 +264,7 @@ static void draw_static(void) {
     snprintf(buf, sizeof(buf), "\x1b[%d;1H" COLOR_FRAME "\xBA", r); /* ║ */
     out(buf);
   }
-  edge(MON_VIEW_ROW + MON_VIEW_H, '\xC8', '\xBC', "F+K close  P->x x->P scroll", COLOR_HINT, 2); /* ╚ ╝ */
+  edge(MON_VIEW_ROW + MON_VIEW_H, '\xC8', '\xBC', "F+K close  P->x x->P", COLOR_HINT, 2); /* ╚ ╝ */
 }
 
 /* Rebuild the lines and redraw the scrollable page. */
@@ -396,20 +398,45 @@ static void take_screenshot(void) {
   notice_close(&n);
 }
 
-/* USB_KBD_KEY: switch the USB keyboard on or off, and say so. */
-static void toggle_usb_kbd(void) {
-  if (usb_kbd_active()) {
-    usb_kbd_stop();
-    notice("USB keyboard", "Off", "97");
+/* The USB host's state in the corner badge (tty.h): [usb/] in red while
+ * nothing is plugged in, [usb/kbrd] [usb/flash] [usb/cam] in green, [usb/?]
+ * in yellow for a device we don't know; none while the host is off. Called
+ * by the USB host (usb_host_set_cb) on every change. */
+static void usb_badge(usb_host_dev_t dev) {
+  switch (dev) {
+    case USB_HOST_OFF:
+      macjr_tty_set_badge(NULL, 0);
+      break;
+    case USB_HOST_EMPTY:
+      macjr_tty_set_badge("usb/", 9);
+      break;
+    case USB_HOST_KBRD:
+      macjr_tty_set_badge("usb/kbrd", 10);
+      break;
+    case USB_HOST_FLASH:
+      macjr_tty_set_badge("usb/flash", 10);
+      break;
+    case USB_HOST_CAM:
+      macjr_tty_set_badge("usb/cam", 10);
+      break;
+    default:
+      macjr_tty_set_badge("usb/?", 11);
+      break;
+  }
+}
+
+/* USB_HOST_KEY: switch the USB host on or off. The badge shows it; a
+ * window only when it can't start. */
+static void toggle_usb_host(void) {
+  if (usb_host_active()) {
+    usb_host_stop();
     return;
   }
-  esp_err_t err = usb_kbd_start();
-  if (err == ESP_OK) {
-    notice("USB keyboard", "On: plug in a keyboard", "97");
-  } else if (err == ESP_ERR_INVALID_STATE) {
-    notice("USB keyboard", "USB is in use", "93");
-  } else {
-    notice("USB keyboard", esp_err_to_name(err), "93");
+  esp_err_t err = usb_host_start();
+  if (err == ESP_ERR_INVALID_STATE) {
+    notice("USB host", "USB is in use", "93");
+  } else if (err != ESP_OK) {
+    notice("USB host", esp_err_to_name(err), "93");
   }
 }
 
@@ -448,7 +475,7 @@ static const char *const s_help_lines[] = {
     "K     system monitor",
     "Cx    kill the program",
     "^v    screenshot",
-    "\x80^    USB keyboard on/off",
+    "\x80^    USB host on/off",
     "\x81\x8F    Wi-Fi on/off",
     "\x82^    file menu *",
     "\x91/\x8F   SD card as USB drive *",
@@ -528,8 +555,8 @@ static void monitor_task(void *arg) {
       run_monitor(fd);
     } else if (key == SCREENSHOT_KEY) {
       take_screenshot();
-    } else if (key == USB_KBD_KEY) {
-      toggle_usb_kbd();
+    } else if (key == USB_HOST_KEY) {
+      toggle_usb_host();
     } else if (key == WIFI_KEY) {
       toggle_wifi();
     }
@@ -548,6 +575,9 @@ esp_err_t monitor_start(macjr_tty_t *tty, macjr_tty_t *own) {
     ESP_LOGW(TAG, "temperature sensor unavailable");
     s_tsens = NULL;
   }
+
+  usb_host_set_cb(usb_badge);
+  usb_badge(usb_host_device());
 
   if (xTaskCreate(monitor_task, "monitor", TASK_STACK, NULL, TASK_PRIO, NULL) != pdPASS) {
     return ESP_ERR_NO_MEM;

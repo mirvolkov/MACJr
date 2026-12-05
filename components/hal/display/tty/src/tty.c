@@ -102,6 +102,10 @@ void macjr_kbd_inject(macjr_tty_t *tty, const uint8_t *data, size_t len) {
 static macjr_tty_t *s_front;
 static SemaphoreHandle_t s_front_lock;
 
+/* The status badge (macjr_tty_set_badge), under s_front_lock. */
+static macjr_cell_t s_badge[MACJR_TTY_BADGE_MAX + 2];
+static int s_badge_len; /* cells, brackets included; 0: none */
+
 /* Push every row touched since the last flush to the panel, then clear the
  * dirty bitmap. Always re-marks the cursor's row dirty first so the cursor
  * (drawn as part of the blit) stays visually in sync even if nothing else
@@ -117,13 +121,47 @@ void macjr_display_flush(macjr_tty_t *tty) {
       int cr = tty->vc.cursor_r;
       tty->row_dirty[cr >> 5] |= (1u << (cr & 31));
     }
-    macjr_hal_blit_vc(tty->hal, &tty->vc, tty->row_dirty, tty->glyph_w, tty->glyph_h, tty->row_dirty_words);
+    macjr_blit_overlay_t ov = {
+        .row = tty->vc.rows - 1,
+        .col = tty->vc.cols - 1 - s_badge_len,
+        .len = s_badge_len,
+        .cells = s_badge,
+    };
+    bool badge = s_badge_len > 0 && ov.col >= 0;
+    macjr_hal_blit_vc(tty->hal, &tty->vc, tty->row_dirty, tty->glyph_w, tty->glyph_h, tty->row_dirty_words,
+                      badge ? &ov : NULL);
     for (int i = 0; i < tty->row_dirty_words; i++) {
       tty->row_dirty[i] = 0;
     }
   }
   xSemaphoreGive(s_front_lock);
   xSemaphoreGive(tty->vc_lock);
+}
+
+void macjr_tty_set_badge(const char *label, uint8_t fg) {
+  if (!s_front_lock) {
+    return; /* no tty yet */
+  }
+  xSemaphoreTake(s_front_lock, portMAX_DELAY);
+  int n = 0;
+  if (label && *label) {
+    s_badge[n++] = (macjr_cell_t){.ch = '[', .fg = 7, .bg = 0};
+    for (const char *p = label; *p && n <= MACJR_TTY_BADGE_MAX; p++) {
+      s_badge[n++] = (macjr_cell_t){.ch = (uint8_t)*p, .fg = (uint8_t)(fg & 15u), .bg = 0};
+    }
+    s_badge[n++] = (macjr_cell_t){.ch = ']', .fg = 7, .bg = 0};
+  }
+  s_badge_len = n;
+  macjr_tty_t *front = s_front;
+  xSemaphoreGive(s_front_lock);
+
+  if (front) { /* its bottom row again: with the new badge, or without one */
+    xSemaphoreTake(front->vc_lock, portMAX_DELAY);
+    int r = front->vc.rows - 1;
+    front->row_dirty[r >> 5] |= 1u << (r & 31);
+    xSemaphoreGive(front->vc_lock);
+    macjr_display_flush(front);
+  }
 }
 
 macjr_tty_t *macjr_tty_set_front(macjr_tty_t *tty) {

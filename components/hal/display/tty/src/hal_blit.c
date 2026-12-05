@@ -4,6 +4,7 @@
  */
 #include "tty/hal_blit.h"
 
+#include <stdbool.h>
 #include <stdint.h>
 
 extern const uint8_t macjr_font_builtin_8x16[256][16];
@@ -18,7 +19,7 @@ static uint32_t ansi16(uint8_t idx) {
 }
 
 void macjr_hal_blit_vc(macjr_hal_display_t *hal, macjr_vc_t *vc, uint32_t *row_dirty, int glyph_w, int glyph_h,
-                       int row_dirty_words) {
+                       int row_dirty_words, const macjr_blit_overlay_t *ov) {
   if (!hal || !vc || !vc->cells) {
     return;
   }
@@ -41,6 +42,9 @@ void macjr_hal_blit_vc(macjr_hal_display_t *hal, macjr_vc_t *vc, uint32_t *row_d
 
     for (int c = 0; c < vc->cols; c++) {
       const macjr_cell_t *cell = &vc->cells[r * vc->cols + c];
+      if (ov && r == ov->row && c >= ov->col && c < ov->col + ov->len) {
+        cell = &ov->cells[c - ov->col];
+      }
       uint16_t ch = cell->ch;
       if (ch > 255) {
         ch = '?';
@@ -68,7 +72,8 @@ void macjr_hal_blit_vc(macjr_hal_display_t *hal, macjr_vc_t *vc, uint32_t *row_d
   if (vc->cursor_visible) {
     int cr = vc->cursor_r;
     int cc = vc->cursor_c;
-    if (cr >= 0 && cr < vc->rows && cc >= 0 && cc < vc->cols) {
+    bool covered = ov && cr == ov->row && cc >= ov->col && cc < ov->col + ov->len;
+    if (cr >= 0 && cr < vc->rows && cc >= 0 && cc < vc->cols && !covered) {
       uint32_t inv = 0xffffff;
       if (hal->fill_rect) {
         int cell_x = cc * glyph_w;

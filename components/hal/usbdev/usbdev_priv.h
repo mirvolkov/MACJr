@@ -15,3 +15,6 @@ esp_err_t usb_port_up(tusb_role_t role);
 void usb_port_down(void);
 
 bool usb_port_role_is(tusb_role_t role);
+
+/* Forget the last keyboard report (usb_kbd.c): no key is down. */
+void usb_kbd_reset(void);

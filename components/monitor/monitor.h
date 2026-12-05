@@ -21,10 +21,12 @@ extern "C" {
  * any time, on any screen, the monitor's too. */
 #define SCREENSHOT_KEY KEY_MK_F_UPDOWN
 
-/* Key that turns USB keyboard mode on or off: MK-52 F and А↑ together.
- * On, the USB OTG port is a host and a USB keyboard plugged into it types
- * into /dev/kbrd alongside the MK-52 keys (usb_kbd_start, usbdev.h). */
-#define USB_KBD_KEY KEY_MK_F_A_UP
+/* Key that turns the USB host on or off: MK-52 F and А↑ together. On,
+ * the USB OTG port is a host (usb_host_start, usbdev.h): a USB keyboard
+ * plugged into it types into /dev/kbrd alongside the MK-52 keys. A badge
+ * in the bottom-right corner shows the state: [usb/] in red with nothing
+ * plugged in, [usb/kbrd] [usb/flash] [usb/cam] in green. */
+#define USB_HOST_KEY KEY_MK_F_A_UP
 
 /* Key that turns Wi-Fi on or off: MK-52 F and БП together. A notice window
  * shows the new state. The handler is supplied by the firmware via
