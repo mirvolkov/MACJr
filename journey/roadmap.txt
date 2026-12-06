@@ -1,11 +1,12 @@
 OS:
 - process model, signal mechanism (IPC), resource protection
-- KERNEL - memory/process/fs management
+- KERNEL
+  - process model (every .elf app as a task, up to 8, kernel as CPU 0, spawn/kill other processes)
+  - htop, monitor, PID
 - unix-like src distribution model (compile, register, open by extension)
 - stream redirect model like /dev/uart > /db/log1.txt, or si5351 > /dev/i2c
 - bash/ssh + run wifi as AP 
 - signal dispatcher + app lifecycle
-- firmware thinning
 
 Extensions:
 - extend external port with SPI
@@ -16,14 +17,11 @@ Extensions:
 - NFC (needs extra hardware)
 
 Apps:
-- network stack
 - graphic plotters, matrix op visualizer (alien-game style) 
-- games? actions, arcades, text strategies
 - CLAUDE aceess (get notification, show messages, get simple feedbacks)
 - vector-like companion app
 
 POSIX sources (cc):
-- tinycc: variadic definitions, float/double
 - stdin/stdout/stderr on tty, FILE* stdio, errno
 - termios raw mode, window size, ASCII keyboard
 - file ops: fopen/fgets/lseek/unlink/rename/stat/opendir, cwd

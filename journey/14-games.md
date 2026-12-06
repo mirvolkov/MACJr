@@ -1,12 +1,13 @@
-# 14. Three games, and the accelerator that wasn't
+# 14. Four games, and the accelerator that wasn't
 
-MACJr grew three programs whose only job is play: `LIFE.ELF`, a full-screen
+MACJr grew four programs whose only job is play: `LIFE.ELF`, a full-screen
 cellular automaton; `TETRIS.ELF`, a falling-block game drawn entirely in the
-console; and `PLASMA.ELF`, the screen animation the boot menu runs when it is
-idle. Two of them are strict console apps that touch nothing but the tty; the
-third paints the panel directly. Between them they answered a hardware
-question, stress-tested the 40x15 text screen, and gave the idle machine
-something to do.
+console; `SNAKE.ELF`, which reuses Tetris's keys and screen layout; and
+`PLASMA.ELF`, the screen animation the boot menu runs when it is idle. Three
+of them are strict console apps that touch nothing but the tty; the fourth
+paints the panel directly. Between them they answered a hardware question,
+stress-tested the 40x15 text screen, and gave the idle machine something to
+do.
 
 ## Life is a convolution
 
@@ -94,6 +95,37 @@ pauses, В↑ hard-drops and Cx exits. Like every console program it yields the
 screen while the system monitor (F+K) is open, and picks up where it left off
 when the monitor closes.
 
+## Snake: the same keys, fewer rows to draw
+
+Snake came later and borrowed everything it could from Tetris: the bordered
+field of double-width block cells on the left, the status panel on the right,
+the non-blocking reads from `/dev/kbrd`, the pause on **0**, the restart on
+В↑ and the exit on Cx. The field is **13x13** cells -- 26 characters plus the
+frame, as tall as the screen allows -- with score, length, level and the keys
+in the last eleven columns.
+
+The keys came over unchanged too. On the MK-52 the digits sit like a phone
+keypad, so **5** is above **2**, with **1** and **3** on either side: an
+inverted T. In Tetris 5 rotates; in Snake it simply means up, and 1, 3 and 2
+are left, right and down.
+
+Two details make the steering feel right. A key doesn't turn the snake at
+once: up to two turns are queued and taken one per step, so a quick 3-then-2
+makes a tight U-turn instead of losing the second key. A turn straight back
+into the body is ignored rather than fatal. The collision rule lets the head
+move into the cell the tail is leaving on the same step, as classic Snake
+does. Every food adds a segment; every five, the level goes up and the step
+shortens by 15 ms, from 220 ms down to an 80 ms floor.
+
+The change from Tetris is in the drawing. Tetris clears and rebuilds the whole
+screen on every frame, and since the tty sends only the rows that changed to
+the panel, that means all 15 rows over SPI each time. A Snake step changes at
+most three cells -- the new head, the old head turned body, the tail that
+moved on -- plus the food and the score when it eats. So each step writes only
+those cells, a few rows at most; the full redraw is kept for the start, pause
+and game over. The game is one 6.8 KB file, `apps/snake/snake.c`, written
+straight onto the board's `/bin` with `make flash-apps`.
+
 ## Plasma: something to do while idle
 
 `PLASMA.ELF` is the oldest of the three and the simplest: a screen animation
@@ -111,5 +143,6 @@ brings the navigator back.
 
 **Result:** a 320x240 Game of Life in a 3.3 KB program and a concrete answer to
 "which accelerator?" -- for a one-bit automaton, the register itself; a Tetris
-that fits a 10x13 well into a 40x15 text console with nothing but glyphs; and a
+that fits a 10x13 well into a 40x15 text console with nothing but glyphs; a
+Snake on the same keys that redraws only the cells that move; and a
 falling-rain screensaver for the idle machine.
