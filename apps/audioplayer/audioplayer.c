@@ -40,13 +40,27 @@ static void say(const char *s) {
     macjr_display_flush(s_tty);
 }
 
-static void progress(unsigned cur, unsigned total) { /* seconds */
-    char b[48];
+/* CP866 */
+#define G_FULL  "\xDB" /* █ */
+#define G_SHADE "\xB0" /* ░ */
+
+/* " 1:23 ████████░░░░░░░░  3:45": elapsed, a bar, the length (seconds). */
+static void progress(unsigned cur, unsigned total) {
+    enum { WIDTH = 26 };            /* 7 + 26 + 6 = 39 of the 40 columns */
+    char b[WIDTH * 2 + 64], *p = b;
+    p += sprintf(p, "\r\x1b[0;97m %2u:%02u", cur / 60, cur % 60);
     if (total) {
-        snprintf(b, sizeof b, "\r %u:%02u / %u:%02u    ", cur / 60, cur % 60, total / 60, total % 60);
-    } else {
-        snprintf(b, sizeof b, "\r %u:%02u    ", cur / 60, cur % 60);
+        unsigned fill = cur >= total ? WIDTH : cur * WIDTH / total;
+        p += sprintf(p, " \x1b[0;96m");
+        for (unsigned i = 0; i < WIDTH; i++) {
+            if (i == fill) {
+                p += sprintf(p, "\x1b[0;90m");
+            }
+            p += sprintf(p, i < fill ? G_FULL : G_SHADE);
+        }
+        p += sprintf(p, "\x1b[0;97m %2u:%02u", total / 60, total % 60);
     }
+    sprintf(p, "\x1b[0m");
     say(b);
 }
 
