@@ -25,7 +25,11 @@ extern "C" {
  *    is sent instead of either key (KEY_MK_F_K, KEY_MK_F_ESC,
  *    KEY_MK_F_UPDOWN, KEY_MK_F_A_UP, KEY_MK_F_BP, KEY_MK_F_ENTER). Another
  *    key pressed while one is held sends the held key first. F + В↑ only
- *    counts with F pressed first, so В↑ alone is still sent on press. */
+ *    counts with F pressed first, so В↑ alone is still sent on press.
+ *
+ * Auto-repeat: a key sent on press and held for 0.3 s is sent again every
+ * 0.1 s until it is released or another key is pressed. В↑ and the chord
+ * keys (sent on release) never repeat. */
 #define KBD_DEV_PATH "/dev/kbrd"
 
 /* Raw key codes, not yet mapped to ASCII: the 32 keys are numbered
