@@ -8,5 +8,5 @@ idf_component_register(
   INCLUDE_DIRS "."
   PRIV_INCLUDE_DIRS "private"
   REQUIRES esp_common
-  PRIV_REQUIRES esp_wifi esp_phy esp_hw_support esp_rom soc heap log net
+  PRIV_REQUIRES esp_wifi esp_phy esp_hw_support esp_rom soc heap log net nvs_flash esp_netif esp_event
 )

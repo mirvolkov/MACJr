@@ -12,12 +12,15 @@
 #include "espsdr_priv.h"
 
 #include "esp_check.h"
+#include "esp_event.h"
+#include "esp_netif.h"
 #include "esp_phy_cert_test.h"
 #include "esp_phy_init.h"
 #include "esp_private/periph_ctrl.h"
 #include "esp_private/wifi.h"
 #include "esp_rom_sys.h"
 #include "esp_wifi.h"
+#include "nvs_flash.h"
 #include "soc/periph_defs.h"
 #include "soc/soc.h"
 #include "soc/syscon_reg.h"
@@ -57,6 +60,20 @@ static void tx_off(void) {
 }
 
 esp_err_t espsdr_phy_up(void) {
+  /* The Wi-Fi start below needs NVS, netif and the default event loop, the
+   * same things net.c brings up lazily; they may already be up (net station
+   * used this boot) or not (it wasn't). All idempotent. */
+  esp_err_t nvs = nvs_flash_init();
+  if (nvs == ESP_ERR_NVS_NO_FREE_PAGES || nvs == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+    nvs_flash_erase();
+    nvs_flash_init();
+  }
+  esp_netif_init();
+  esp_err_t loop = esp_event_loop_create_default();
+  if (loop != ESP_OK && loop != ESP_ERR_INVALID_STATE) {
+    ESP_RETURN_ON_ERROR(loop, TAG, "event loop");
+  }
+
   /* A brief Wi-Fi start/stop leaves the RF in the state the vendor test
    * functions expect; then the driver is unloaded and the PHY kept on. */
   wifi_init_config_t wifi = WIFI_INIT_CONFIG_DEFAULT();
