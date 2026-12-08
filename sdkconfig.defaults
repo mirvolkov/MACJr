@@ -88,3 +88,4 @@ CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
 
 # Crash dumps to the coredump partition, for reading after the fact.
 CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH=y
+CONFIG_ESP_PHY_ENABLE_CERT_TEST=y

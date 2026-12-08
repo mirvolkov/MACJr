@@ -18,6 +18,7 @@ list(APPEND EXTRA_COMPONENT_DIRS
   "${CMAKE_CURRENT_LIST_DIR}/components/hal/usbdev"
   "${CMAKE_CURRENT_LIST_DIR}/components/hal/ir"
   "${CMAKE_CURRENT_LIST_DIR}/components/hal/net"
+  "${CMAKE_CURRENT_LIST_DIR}/components/hal/espsdr"
   "${CMAKE_CURRENT_LIST_DIR}/components/utils/png"
   "${CMAKE_CURRENT_LIST_DIR}/components/utils/db"
   "${CMAKE_CURRENT_LIST_DIR}/components/utils/devfs"
