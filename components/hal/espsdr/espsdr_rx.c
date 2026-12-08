@@ -75,6 +75,7 @@ static struct {
 static struct {
   bool ready;                    /* configured and tuned */
   bool owned;                    /* gain stages held through the PBUS */
+  bool pll_owned;                /* RF PLL under software control (tune_pll) */
   uint32_t lo_hz;
   enum esp32s3_lo_mode lo_mode;
   unsigned pll_cap;
@@ -121,6 +122,7 @@ static bool tune_pll(uint32_t lo_hz) {
   analog_write_bits(ESP32S3_CKGEN_BLOCK, ESP32S3_CKGEN_REG, ESP32S3_CKGEN_5_6_BIT, 0);
 
   REG(RFPLL_OWNER_REG) |= 1u << 25;
+  rx.pll_owned = true;
   set_pll_manual_capacitor(false);
   analog_write(I2C_SDM, 0, 0x07);
   analog_write(I2C_SDM, 3, (uint8_t)(word >> 16));
@@ -274,15 +276,19 @@ static bool configure_receiver(void) {
 
 static esp_err_t reconfigure(bool retune) {
   rx.ready = false;
+  espsdr_trace("rx release");
   if (!release_receiver()) {
     return ESP_FAIL;
   }
+  espsdr_trace("rx clocks");
   rom_pbus_workmode();
   rom_pbus_xpd_rx_on(1);
   rom_set_rxclk_en(1);
+  espsdr_trace("rx pll tune");
   if (retune && !tune_pll(settings.lo_hz)) {
     return ESP_FAIL;
   }
+  espsdr_trace("rx configure");
   if (!configure_receiver()) {
     return ESP_FAIL;
   }
@@ -300,12 +306,16 @@ static esp_err_t reconfigure(bool retune) {
 esp_err_t espsdr_rx_setup(void) { return reconfigure(true); }
 
 void espsdr_rx_release(void) {
+  if (!rx.ready && !rx.owned && !rx.pll_owned) {
+    return; /* never set up: leave the analog registers alone */
+  }
   release_receiver();
   rx.ready = false;
   /* Give the PLL back to the PHY (set_chanfreq) in normal conversion. */
   analog_write_bits(ESP32S3_CKGEN_BLOCK, ESP32S3_CKGEN_REG, ESP32S3_CKGEN_5_6_BIT, 0);
   set_pll_manual_capacitor(false);
   REG(RFPLL_OWNER_REG) &= ~(1u << 25);
+  rx.pll_owned = false;
 }
 
 /* Applies a settings change; on failure restores the previous settings. */
@@ -369,8 +379,11 @@ void espsdr_rx_info(espsdr_rx_info_t *info) {
 }
 
 int espsdr_rx_capture(uint32_t *out, unsigned n) {
-  if (!rx.ready || espsdr_tx_running() || !out || !n || n > ESPSDR_RX_MAX_SAMPLES) {
+  if (espsdr_tx_running() || !out || !n || n > ESPSDR_RX_MAX_SAMPLES) {
     return -1;
+  }
+  if (!rx.ready && reconfigure(true) != ESP_OK) {
+    return -1; /* first use, or the first after a transmit */
   }
   uint32_t ctrl = dump_control();
   uint32_t idle = REG(ESPSDR_BANK_SELECT_REG) & ~15u;

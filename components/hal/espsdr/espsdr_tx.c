@@ -12,15 +12,10 @@
 #include "espsdr_priv.h"
 
 #include "esp_check.h"
-#include "esp_event.h"
-#include "esp_netif.h"
 #include "esp_phy_cert_test.h"
 #include "esp_phy_init.h"
 #include "esp_private/periph_ctrl.h"
-#include "esp_private/wifi.h"
 #include "esp_rom_sys.h"
-#include "esp_wifi.h"
-#include "nvs_flash.h"
 #include "soc/periph_defs.h"
 #include "soc/soc.h"
 #include "soc/syscon_reg.h"
@@ -60,38 +55,26 @@ static void tx_off(void) {
 }
 
 esp_err_t espsdr_phy_up(void) {
-  /* The Wi-Fi start below needs NVS, netif and the default event loop, the
-   * same things net.c brings up lazily; they may already be up (net station
-   * used this boot) or not (it wasn't). All idempotent. */
-  esp_err_t nvs = nvs_flash_init();
-  if (nvs == ESP_ERR_NVS_NO_FREE_PAGES || nvs == ESP_ERR_NVS_NEW_VERSION_FOUND) {
-    nvs_flash_erase();
-    nvs_flash_init();
-  }
-  esp_netif_init();
-  esp_err_t loop = esp_event_loop_create_default();
-  if (loop != ESP_OK && loop != ESP_ERR_INVALID_STATE) {
-    ESP_RETURN_ON_ERROR(loop, TAG, "event loop");
-  }
-
-  /* A brief Wi-Fi start/stop leaves the RF in the state the vendor test
-   * functions expect; then the driver is unloaded and the PHY kept on. */
-  wifi_init_config_t wifi = WIFI_INIT_CONFIG_DEFAULT();
-  wifi.nvs_enable = false;
-  wifi.static_rx_buf_num = 4;
-  wifi.dynamic_rx_buf_num = 8;
-  wifi.dynamic_tx_buf_num = 8;
-  ESP_RETURN_ON_ERROR(esp_wifi_init(&wifi), TAG, "Wi-Fi init");
-  ESP_RETURN_ON_ERROR(esp_wifi_set_storage(WIFI_STORAGE_RAM), TAG, "storage");
-  ESP_RETURN_ON_ERROR(esp_wifi_set_mode(WIFI_MODE_STA), TAG, "mode");
-  ESP_RETURN_ON_ERROR(esp_wifi_start(), TAG, "start");
-  ESP_RETURN_ON_ERROR(esp_wifi_set_ps(WIFI_PS_NONE), TAG, "power save");
-  ESP_RETURN_ON_ERROR(esp_wifi_stop(), TAG, "stop");
-  ESP_RETURN_ON_ERROR(esp_wifi_deinit(), TAG, "deinit");
+  /* esp32-iq-tx did a full esp_wifi_init()/deinit() dance here to leave the
+   * RF ready, but that needs tens of KB of internal/DMA RAM, which isn't
+   * free once this firmware is up (an SDR app sees ~13 KB DMA). The Wi-Fi
+   * driver is not what the RF test functions need -- only the PHY powered
+   * and calibrated. esp_phy_enable() does exactly that, cheaply, so bring
+   * the PHY up directly and skip the Wi-Fi driver entirely.
+   *
+   * esp_phy_enable() does not power the Wi-Fi/BT MAC+baseband domain: the
+   * Wi-Fi driver does that in esp_wifi_init() (and net_wifi_down() turns it
+   * off again). Without it the first PHY register access stalls forever --
+   * so power it first, as IDF's own PHY test (test_phy_rtc.c) does. */
+  espsdr_trace("power domain");
   esp_wifi_power_domain_on();
-  periph_module_enable(PERIPH_WIFI_MODULE);
+  espsdr_trace("wifi module");
+  periph_module_enable(PERIPH_WIFI_MODULE); /* MAC/clock domain for the engines */
+  espsdr_trace("phy enable");
   esp_phy_enable(PHY_MODEM_WIFI);
+  espsdr_trace("rftest config");
   esp_phy_rftest_config(1);
+  espsdr_trace("rftest init");
   esp_phy_rftest_init();
   esp_phy_tx_contin_en(false);
   esp_phy_cbw40m_en(false);
@@ -101,6 +84,7 @@ esp_err_t espsdr_phy_up(void) {
   s_owner_idle = REG_READ(ESPSDR_BANK_SELECT_REG) & ~15u;
   s_loaded = 0;
   s_running = false;
+  espsdr_trace("tx off");
   tx_off();
   return ESP_OK;
 }
@@ -147,6 +131,7 @@ esp_err_t espsdr_tx_start(unsigned channel, uint32_t rate_hz, unsigned backoff_q
   espsdr_rx_release(); /* the receiver owns the PLL and gain stages */
 
   unsigned dac_clock = rate_hz == 40000000 ? 1 : 0; /* rom_dac_rate_set: 1 = 40M, 0 = 80M */
+  espsdr_trace("tx chanfreq");
   set_chanfreq(2412 + 5 * (channel - 1), 0);
   stop_tx_tone(0);
   rom_pbus_debugmode();
@@ -156,9 +141,11 @@ esp_err_t espsdr_tx_start(unsigned channel, uint32_t rate_hz, unsigned backoff_q
   rom_set_rxclk_en(1);
   rom_set_loopback_gain(0, 0x104, 128);
   rom_loopback_mode_en(1);
+  espsdr_trace("tx force on");
   force_txon_mode(1, 0, 10);
   esp_rom_delay_us(20);
   rom_loopback_mode_en(0);
+  espsdr_trace("tx tone prep");
   esp_phy_wifi_tx_tone(1, channel, backoff_qdb); /* PA prep; briefly CW */
   rom_set_txclk_en(1);
   rom_set_rxclk_en(0);
@@ -175,6 +162,7 @@ esp_err_t espsdr_tx_start(unsigned channel, uint32_t rate_hz, unsigned backoff_q
   }
   REG_WRITE(TX_PLAY_REG, control);
   espsdr_fence();
+  espsdr_trace("tx play");
   REG_WRITE(TX_PLAY_REG, control | BIT(31));
   espsdr_fence();
   s_running = true;
@@ -187,7 +175,7 @@ esp_err_t espsdr_tx_stop(void) {
   }
   tx_off();
   s_running = false;
-  return espsdr_rx_setup();
+  return ESP_OK; /* the receiver comes back on its next use */
 }
 
 bool espsdr_tx_running(void) { return s_running; }

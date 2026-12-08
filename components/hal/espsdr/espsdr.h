@@ -57,12 +57,19 @@ static inline uint32_t espsdr_pack(int i, int q) {
 static inline int espsdr_i(uint32_t w) { return (int32_t)(w << 22) >> 22; }
 static inline int espsdr_q(uint32_t w) { return (int32_t)(w << 12) >> 22; }
 
-/* Take the radio: PHY up and calibrated, RF test mode, receiver set up at
- * 2.44 GHz / 16 Msps / gain 24. Idempotent. */
+/* Take the radio: PHY up and calibrated, RF test mode. Idempotent. The
+ * receiver (2.44 GHz / 16 Msps / gain 24 until changed) is set up on its
+ * first use, so a transmit-only program never runs that part. */
 esp_err_t espsdr_open(void);
 /* Stop TX/RX and power the PHY down. Wi-Fi can be started again afterwards
  * (net_wifi_connect), though a reboot is the safest way back. */
 void espsdr_close(void);
+
+/* Debugging: `fn` gets the name of each bring-up step (open, receiver
+ * setup, transmit start) before it runs, so a hang shows where it stopped.
+ * NULL turns it off. The steps also go to the log. */
+typedef void (*espsdr_trace_fn)(const char *step);
+void espsdr_set_trace(espsdr_trace_fn fn);
 
 /* ---- receive ---- */
 
@@ -89,7 +96,7 @@ esp_err_t espsdr_tx_load(const uint32_t *samples, size_t n);
  * argument in 1/4 dB, not a calibrated output power. A short CW burst is
  * sent while the PA is prepared. The receiver is parked meanwhile. */
 esp_err_t espsdr_tx_start(unsigned channel, uint32_t rate_hz, unsigned backoff_qdb);
-/* Stop playback and return the radio to receive. */
+/* Stop playback. The receiver is set up again on its next use. */
 esp_err_t espsdr_tx_stop(void);
 bool espsdr_tx_running(void);
 

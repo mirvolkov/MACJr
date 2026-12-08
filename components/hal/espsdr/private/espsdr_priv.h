@@ -20,6 +20,9 @@
 
 static inline void espsdr_fence(void) { __asm__ volatile("memw" ::: "memory"); }
 
+/* espsdr.c: report a step to the program's trace hook (and the log). */
+void espsdr_trace(const char *step);
+
 /* espsdr_tx.c: PHY bring-up in RF test mode, and its teardown. */
 esp_err_t espsdr_phy_up(void);
 void espsdr_phy_down(void);

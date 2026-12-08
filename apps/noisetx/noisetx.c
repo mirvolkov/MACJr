@@ -46,6 +46,7 @@
 #define ROW_SPAN  7
 #define ROW_POWER 8
 #define ROW_MSG   10
+#define ROW_STEP  11 /* last espsdr bring-up step (debug trace) */
 #define ROW_HINT  13 /* two rows */
 
 #define KEY_CHAN_UP   KEY_MK_PLUS   /* +  */
@@ -96,6 +97,14 @@ static void draw(void) {
   macjr_display_flush(s_tty);
 }
 
+/* espsdr trace hook: show each bring-up step before it runs, so a hang
+ * leaves the step it stopped in on the screen. */
+static void on_step(const char *step) {
+  line(ROW_STEP, "\x1b[90mstep: %s", step);
+  macjr_display_flush(s_tty);
+  sys_delay(20); /* let the panel take it before the step runs */
+}
+
 /* Apply the current channel/rate/power: (re)start playback if TX is on. */
 static void apply(void) {
   if (!s_tx) {
@@ -131,16 +140,17 @@ int main(int argc, char *argv[], macjr_tty_t *tty) {
       "\xdb\xdb\xdb\xdb\xdb\xdb\xdb\xdb\xdb[espsdr noise tx]\xdb\xdb\xdb\xdb\xdb\xdb\xdb\xdb\xdb\xdb");
   macjr_display_flush(s_tty);
 
-  /* Open the radio before the 64 KB buffer: the Wi-Fi bring-up inside
-   * espsdr_open() needs a big block of internal RAM, which it frees again
-   * when it unloads the driver -- so grab the noise buffer only afterwards,
-   * or the two fight over internal RAM and the radio init fails (NO_MEM). */
+  /* Open the radio before the 64 KB buffer so they don't fight over RAM.
+   * The trace hook shows each bring-up step on row 11 while this undocumented
+   * RF path is still experimental. */
+  espsdr_set_trace(on_step);
   esp_err_t err = espsdr_open();
   if (err != ESP_OK) {
     line(ROW_MSG, "\x1b[91mradio init failed: %s", esp_err_to_name(err));
     macjr_display_flush(s_tty);
-    sys_delay(2000);
+    sys_delay(4000);
     espsdr_close();
+    espsdr_set_trace(NULL);
     return 1;
   }
 
@@ -150,6 +160,7 @@ int main(int argc, char *argv[], macjr_tty_t *tty) {
     macjr_display_flush(s_tty);
     sys_delay(1500);
     espsdr_close();
+    espsdr_set_trace(NULL);
     return 1;
   }
 
@@ -165,6 +176,7 @@ int main(int argc, char *argv[], macjr_tty_t *tty) {
     macjr_display_flush(s_tty);
     sys_delay(2000);
     espsdr_close();
+    espsdr_set_trace(NULL);
     free(s_buf);
     return 1;
   }
@@ -195,6 +207,7 @@ int main(int argc, char *argv[], macjr_tty_t *tty) {
     case KEY_BACK:
       espsdr_tx_stop();
       espsdr_close();
+      espsdr_set_trace(NULL);
       free(s_buf);
       return 0;
     }

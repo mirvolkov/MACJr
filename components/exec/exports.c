@@ -160,6 +160,7 @@ const struct esp_elfsym g_exec_exports[] = {
   ESP_ELFSYM_EXPORT(espsdr_tx_start),
   ESP_ELFSYM_EXPORT(espsdr_tx_stop),
   ESP_ELFSYM_EXPORT(espsdr_tx_running),
+  ESP_ELFSYM_EXPORT(espsdr_set_trace),
   EXEC_EXPORT_AS(sdcard_open_raw, exec_sdcard_open_raw),
   ESP_ELFSYM_EXPORT(usbdev_start),
   ESP_ELFSYM_EXPORT(usbdev_msc_set_card),
@@ -177,6 +178,9 @@ const struct esp_elfsym g_exec_exports[] = {
   ESP_ELFSYM_EXPORT(esp_get_free_heap_size),
   ESP_ELFSYM_EXPORT(esp_random),
   ESP_ELFSYM_EXPORT(esp_fill_random),
+  ESP_ELFSYM_EXPORT(heap_caps_malloc),
+  ESP_ELFSYM_EXPORT(heap_caps_get_free_size),
+  ESP_ELFSYM_EXPORT(heap_caps_get_largest_free_block),
 
   /* POSIX files (VFS) */
   EXEC_EXPORT_AS(open, exec_open),
