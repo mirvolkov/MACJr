@@ -4,7 +4,7 @@
 idf_component_register(
   SRCS "exec.c" "exports.c" "ttydev.c" "appfs.c" "exec_hw.c"
   INCLUDE_DIRS "." "../../sdk/include"
-  REQUIRES display keyboard monitor sdcard esp_timer spi_flash db logdev mic sdr usbdev png ir net speaker pthread vfs devfs fatfs wear_levelling
+  REQUIRES display keyboard monitor sdcard esp_timer spi_flash db logdev mic sdr espsdr usbdev png ir net speaker pthread vfs devfs fatfs wear_levelling
            esp_driver_gpio esp_driver_ledc esp_adc # for upython's machine module (exports.c)
   PRIV_REQUIRES espressif__elf_loader espressif__esp-dsp # esp-dsp: numpy fast paths for upython (exports.c)
 )

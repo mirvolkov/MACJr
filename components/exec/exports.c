@@ -50,6 +50,7 @@ extern long long __lshrdi3(long long, int);
 #include "esp_rom_sys.h"
 #include "hal/ledc_periph.h"
 #include "esp_system.h"
+#include "esp_random.h"
 /* upython's numpy fast paths (apps/upython/ulab_fast.c) */
 #include "dsps_dotprod.h"
 #include "dspm_mult.h"
@@ -69,6 +70,7 @@ extern const unsigned char macjr_font_builtin_8x16[256][16];
 #include "png.h"
 #include "sdcard.h"
 #include "sdr.h"
+#include "espsdr.h"
 #include "speaker.h"
 #include "tty/list.h"
 #include "tty/window.h"
@@ -146,6 +148,18 @@ const struct esp_elfsym g_exec_exports[] = {
   ESP_ELFSYM_EXPORT(sdr_gen_init),
   ESP_ELFSYM_EXPORT(sdr_gen_set_freq),
   ESP_ELFSYM_EXPORT(sdr_gen_enable),
+  ESP_ELFSYM_EXPORT(espsdr_open),
+  ESP_ELFSYM_EXPORT(espsdr_close),
+  ESP_ELFSYM_EXPORT(espsdr_rx_tune),
+  ESP_ELFSYM_EXPORT(espsdr_rx_rate),
+  ESP_ELFSYM_EXPORT(espsdr_rx_width),
+  ESP_ELFSYM_EXPORT(espsdr_rx_gain),
+  ESP_ELFSYM_EXPORT(espsdr_rx_info),
+  ESP_ELFSYM_EXPORT(espsdr_rx_capture),
+  ESP_ELFSYM_EXPORT(espsdr_tx_load),
+  ESP_ELFSYM_EXPORT(espsdr_tx_start),
+  ESP_ELFSYM_EXPORT(espsdr_tx_stop),
+  ESP_ELFSYM_EXPORT(espsdr_tx_running),
   EXEC_EXPORT_AS(sdcard_open_raw, exec_sdcard_open_raw),
   ESP_ELFSYM_EXPORT(usbdev_start),
   ESP_ELFSYM_EXPORT(usbdev_msc_set_card),
@@ -161,6 +175,8 @@ const struct esp_elfsym g_exec_exports[] = {
   EXEC_EXPORT_AS(vTaskDelay, exec_vTaskDelay),
   ESP_ELFSYM_EXPORT(esp_flash_get_size),
   ESP_ELFSYM_EXPORT(esp_get_free_heap_size),
+  ESP_ELFSYM_EXPORT(esp_random),
+  ESP_ELFSYM_EXPORT(esp_fill_random),
 
   /* POSIX files (VFS) */
   EXEC_EXPORT_AS(open, exec_open),
