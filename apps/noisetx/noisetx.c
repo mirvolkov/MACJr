@@ -131,11 +131,25 @@ int main(int argc, char *argv[], macjr_tty_t *tty) {
       "\xdb\xdb\xdb\xdb\xdb\xdb\xdb\xdb\xdb[espsdr noise tx]\xdb\xdb\xdb\xdb\xdb\xdb\xdb\xdb\xdb\xdb");
   macjr_display_flush(s_tty);
 
+  /* Open the radio before the 64 KB buffer: the Wi-Fi bring-up inside
+   * espsdr_open() needs a big block of internal RAM, which it frees again
+   * when it unloads the driver -- so grab the noise buffer only afterwards,
+   * or the two fight over internal RAM and the radio init fails (NO_MEM). */
+  esp_err_t err = espsdr_open();
+  if (err != ESP_OK) {
+    line(ROW_MSG, "\x1b[91mradio init failed: %s", esp_err_to_name(err));
+    macjr_display_flush(s_tty);
+    sys_delay(2000);
+    espsdr_close();
+    return 1;
+  }
+
   s_buf = malloc((size_t)N_SAMPLES * sizeof(uint32_t));
   if (!s_buf) {
     line(ROW_MSG, "\x1b[91mout of memory");
     macjr_display_flush(s_tty);
     sys_delay(1500);
+    espsdr_close();
     return 1;
   }
 
@@ -145,12 +159,9 @@ int main(int argc, char *argv[], macjr_tty_t *tty) {
     s_buf[i] = esp_random() & 0x000fffffu;
   }
 
-  esp_err_t err = espsdr_open();
-  if (err == ESP_OK) {
-    err = espsdr_tx_load(s_buf, N_SAMPLES);
-  }
+  err = espsdr_tx_load(s_buf, N_SAMPLES);
   if (err != ESP_OK) {
-    line(ROW_MSG, "\x1b[91mradio init failed: %s", esp_err_to_name(err));
+    line(ROW_MSG, "\x1b[91mload failed: %s", esp_err_to_name(err));
     macjr_display_flush(s_tty);
     sys_delay(2000);
     espsdr_close();
