@@ -36,8 +36,9 @@ extern "C" {
 /* Start the monitor task. `tty` is the programs' tty, `own` a second one
  * on the same display that only the monitor draws on. From then on
  * MONITOR_KEY, pressed at any time, brings `own` to the front with CPU
- * load per core, internal RAM and PSRAM usage, chip temperature and SD
- * card status, refreshed every second; pressing it again brings `tty`
+ * load per core, internal RAM and PSRAM usage, chip temperature, Wi-Fi,
+ * SD card status and the process tree, as top shows them, refreshed
+ * every second; pressing it again brings `tty`
  * back (macjr_tty_set_front). Programs keep writing to `tty` meanwhile.
  * The notice windows (screenshot, USB keyboard, Wi-Fi) show on `own` too,
  * over a copy of the screen, and so does the list of F + key chords while
@@ -72,6 +73,20 @@ bool monitor_is_open(void);
  * with the result. Without a callback set, WIFI_KEY does nothing. */
 typedef bool (*monitor_wifi_cb_t)(void);
 void monitor_set_wifi_cb(monitor_wifi_cb_t cb);
+
+/* The processes for the page's tree, as the firmware lists them (it owns
+ * the process table: exec): pid, parent pid (0 = the kernel), state ('R'
+ * active, 'S' waiting for the keys, 'Z' ended, not reaped), run time so
+ * far in microseconds (for the CPU column), name. The callback fills at
+ * most `max` and returns how many. Without one the page shows no tree. */
+typedef struct {
+  int pid, ppid;
+  char state;
+  uint32_t runtime;
+  char name[16];
+} monitor_proc_t;
+typedef int (*monitor_procs_cb_t)(monitor_proc_t *out, int max);
+void monitor_set_procs_cb(monitor_procs_cb_t cb);
 
 #ifdef __cplusplus
 }

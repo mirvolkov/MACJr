@@ -26,33 +26,67 @@ esp_err_t exec_apps_init(void);
 /* Size and free space of the apps partition. */
 esp_err_t exec_apps_info(uint64_t *total, uint64_t *free_bytes);
 
-/* Load the ELF program at `path` into PSRAM and run its
- * main(argc, argv, tty) in the calling task (sdk/include/macjr.h). Returns once the program ends; its exit code goes to `*status`.
- * Errors: ESP_ERR_NOT_FOUND (no file), ESP_ERR_NO_MEM, ESP_ERR_INVALID_ARG
- * (not a loadable ELF, or it needs a symbol the firmware doesn't export). */
-esp_err_t exec_run(macjr_tty_t *tty, const char *path, int argc, char **argv, int *status);
-
-/* Program task for exec_spawn(): CPU1, so a busy program leaves CPU0 to
- * the system; idle priority, so it shares CPU1 round-robin with the idle
- * task (which keeps the task watchdog fed) and every system task preempts
- * it. */
+/* Process tasks: CPU1, so a busy program leaves CPU0 to the kernel;
+ * idle priority, so they share CPU1 round-robin with the idle task (which
+ * keeps the task watchdog fed) and every system task preempts them. */
 #define EXEC_CORE       1
 #define EXEC_PRIORITY   0
 #define EXEC_STACK_SIZE 16384 /* internal SRAM: MicroPython runs in 16 KB, as on its ESP32 port;
                                a program may declare more (MACJR_STACK), then in PSRAM */
 
-/* Exit code of a killed program: 128 + SIGKILL (9), as Unix shells show
+/* Processes at a time, all of them together. */
+#define EXEC_MAX_PROCS 4
+
+/* PID of the kernel: the parent of what the firmware spawns. Never killed. */
+#define EXEC_PID_KERNEL 0
+
+/* Exit code of a killed process: 128 + SIGKILL (9), as Unix shells show
  * it. */
 #define EXEC_KILLED 137
 
-/* exec_run() in a new task on EXEC_CORE; the caller blocks until the
- * program ends. F and Cx pressed together kill it meanwhile (exit code
- * EXEC_KILLED; see exec.c). Also ESP_ERR_NO_MEM if the task can't be
- * created. One program at a time. */
-esp_err_t exec_spawn(macjr_tty_t *tty, const char *path, int argc, char **argv, int *status);
+/* Start a process: the program at `path` (loaded here, in the caller's
+ * task), or `entry` (a program built into the firmware) if set, with
+ * `argv` (copied; argc 0 / NULL: just its file name). It draws on `tty`,
+ * or its parent's if NULL. Its parent is the calling process, or the
+ * kernel when called from the firmware; its PID goes to `*pid` (exec.c:
+ * 1, 2.. for the kernel's, parent * 10 + 1.. for a process's). It runs at
+ * once and is the active process (it gets the keys) until it ends or a
+ * newer one starts. Errors: ESP_ERR_NOT_FOUND (no file), ESP_ERR_NO_MEM,
+ * ESP_ERR_INVALID_ARG (not a loadable ELF, or it needs a symbol the
+ * firmware doesn't export), ESP_ERR_INVALID_STATE (EXEC_MAX_PROCS running,
+ * or the parent has nine children). */
+esp_err_t exec_spawn(macjr_tty_t *tty, const char *path, macjr_main_t entry, int argc, char **argv, int *pid);
 
-/* Run the program at `path` with exec_spawn() (argv[0] = its file name)
- * on a cleared screen. Returns as soon as the program ends or is killed
+/* Wait until the caller's child `pid` ends, put its exit code in
+ * `*status` and free its slot. ESP_ERR_NOT_FOUND if `pid` isn't a child
+ * of the caller. In a process, the wait ends it if it is killed. */
+esp_err_t exec_wait(int pid, int *status);
+
+/* Kill process `pid` and all its descendants, and return once they have
+ * ended (the youngest first). They end at their next blocking call;
+ * one that doesn't get to one within KILL_GRACE_MS (exec.c) is deleted
+ * where it stands. A zombie is left for its parent to wait() for, with
+ * exit code EXEC_KILLED. A process that kills itself or an ancestor
+ * ends at once. ESP_ERR_INVALID_ARG for the kernel (pid 0),
+ * ESP_ERR_NOT_FOUND if there is no such process. F and Cx pressed
+ * together kill the active process. */
+esp_err_t exec_kill(int pid);
+
+/* A process as exec_procs() lists it. */
+typedef struct {
+  int pid, ppid;
+  char state;       /* 'R' active (gets the keys), 'S' running, waiting for them,
+                       'Z' ended, not waited for yet */
+  uint32_t runtime; /* its task's run time so far, microseconds (wraps) */
+  char name[16];
+} exec_proc_info_t;
+
+/* The processes there are, at most `max`, in spawn order; how many. */
+int exec_procs(exec_proc_info_t *out, int max);
+
+/* Run the program at `path` as a process of the kernel's (argv[0] = its
+ * file name) on a cleared screen and wait for it. Returns as soon as it
+ * ends or is killed
  * (the exit code goes to the log only); if it couldn't run, shows why and
  * waits for Cx. */
 void exec_launch(macjr_tty_t *tty, const char *path);

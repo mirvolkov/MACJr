@@ -17,11 +17,11 @@
  * putchar() and write(1, ...) print on it and show up at once, read(0, ...)
  * gives the keys, a key code per byte (components/exec/ttydev.h).
  *
- * A program runs in its own task, normally on CPU1 at idle priority, until
- * main() returns or it calls sys_exit(); the firmware keeps running its
- * own tasks (keyboard, sound, monitor) meanwhile and always comes first.
- * F and Cx pressed together kill the program: it ends at its next
- * blocking call (read(), select(), sys_getkey(), the delays), or, if it
+ * A program runs as a process: its own task, normally on CPU1 at idle
+ * priority, until main() returns or it calls sys_exit(); the firmware
+ * keeps running its own tasks (keyboard, sound, monitor) meanwhile and
+ * always comes first. F and Cx pressed together kill the active process
+ * and its children: each ends at its next blocking call (read(), select(), sys_getkey(), the delays), or, if it
  * doesn't get to one within a second, where it stands. Its descriptors
  * are closed and it is unloaded either way.
  *
@@ -87,6 +87,32 @@ int sys_cpu(void);
 
 /* End the program now with exit code `status`, as if main() returned it. */
 void sys_exit(int status) __attribute__((noreturn));
+
+/* Processes. A program runs as a process; it may start others, up to 4
+ * processes in all. PIDs: the firmware's (the kernel, PID 0) children are
+ * 1, 2, 3...; the children of process P are P * 10 + 1, P * 10 + 2...
+ * (11, 12, 111). The newest process running is the active one: it gets
+ * the keys, the others wait in sys_getkey(). A child draws on its
+ * parent's tty. Errors are negative errno values (errno itself isn't
+ * available to programs). */
+
+/* Start the program at `path` with argc/argv (copied; 0/NULL: argv[0] =
+ * its file name). Returns its PID; -ENOENT (no file), -ENOEXEC (not a
+ * program), -ENOMEM, -EAGAIN (4 processes already). */
+int sys_spawn(const char *path, int argc, char *argv[]);
+
+/* Wait until child `pid` ends; its exit code goes to `*status` (if not
+ * NULL; 137 if it was killed). 0, or -ECHILD if `pid` isn't a child. */
+int sys_wait(int pid, int *status);
+
+/* Kill process `pid` and all its children; returns once they are gone.
+ * Killing itself (or a parent) ends the caller at once. 0, -ESRCH (no
+ * such process) or -EPERM (pid 0: the kernel). */
+int sys_kill(int pid);
+
+/* The calling process's PID, and its parent's (0: the kernel). */
+int sys_getpid(void);
+int sys_getppid(void);
 
 #ifdef __cplusplus
 }

@@ -215,6 +215,23 @@ static void start_monitor(macjr_tty_t *tty, macjr_hal_display_t *display) {
   }
 }
 
+/* The process table (exec) as the monitor shows it. */
+static int monitor_procs(monitor_proc_t *out, int max) {
+  exec_proc_info_t info[EXEC_MAX_PROCS];
+  int n = exec_procs(info, EXEC_MAX_PROCS);
+  if (n > max) {
+    n = max;
+  }
+  for (int i = 0; i < n; i++) {
+    out[i].pid = info[i].pid;
+    out[i].ppid = info[i].ppid;
+    out[i].state = info[i].state;
+    out[i].runtime = info[i].runtime;
+    snprintf(out[i].name, sizeof(out[i].name), "%s", info[i].name);
+  }
+  return n;
+}
+
 void app_main(void) {
   if (sdcard_init() != ESP_OK) {
     ESP_LOGW(TAG, "sdcard_init failed, continuing without SD card");
@@ -271,6 +288,7 @@ void app_main(void) {
   ota_from_card(tty); /* UPDATE/MACJR.BIN: install it and restart */
   start_monitor(tty, display);
   monitor_set_wifi_cb(wifi_toggle); /* F+БП toggles Wi-Fi, with a notice */
+  monitor_set_procs_cb(monitor_procs); /* the process tree on its page */
   if (netupd_rejoin()) {
     wifi_toggle(); /* restarted by a network update: back on Wi-Fi, confirm there */
   } else {

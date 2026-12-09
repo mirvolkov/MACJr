@@ -2,12 +2,12 @@
  * Hardware a program takes and must give back (exec_exports.h): ADC units,
  * their calibration, LEDC (PWM) channels. A program gets these calls
  * through wrappers that note what it took; exec_hw_release() frees what is
- * left when the program ends, however it ends (killed too, when its own
+ * left when the last process ends, however it ends (killed too, when its own
  * cleanup never runs). Otherwise an ADC unit stays claimed by a handle in
  * an unloaded program, and the next adc_oneshot_new_unit() fails; a PWM
  * output keeps running.
  *
- * Program task only (one program at a time), and exec_hw_release() after it.
+ * Shared by all processes; exec_hw_release() once none is left (exec.c).
  */
 #include "exec_exports.h"
 

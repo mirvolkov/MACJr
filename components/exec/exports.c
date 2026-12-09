@@ -82,6 +82,11 @@ const struct esp_elfsym g_exec_exports[] = {
   ESP_ELFSYM_EXPORT(sys_delay),
   ESP_ELFSYM_EXPORT(sys_cpu),
   ESP_ELFSYM_EXPORT(sys_exit),
+  ESP_ELFSYM_EXPORT(sys_spawn),
+  ESP_ELFSYM_EXPORT(sys_wait),
+  ESP_ELFSYM_EXPORT(sys_kill),
+  ESP_ELFSYM_EXPORT(sys_getpid),
+  ESP_ELFSYM_EXPORT(sys_getppid),
 
   /* tty (tty/tty.h) */
   ESP_ELFSYM_EXPORT(macjr_tty_write),

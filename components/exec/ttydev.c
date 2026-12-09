@@ -1,18 +1,18 @@
 /*
  * /dev/tty: the running program's terminal as a file (ttydev.h).
  *
- * The device has no tty of its own: exec attaches the program's tty while
- * a program runs and detaches it when it ends, so every descriptor of
- * TTY_DEV reaches the screen of the program that is running, as /dev/tty
- * on Unix reaches the process's controlling terminal. Between programs
+ * The device has no tty of its own: exec attaches the processes' tty (they
+ * share it) while any runs and detaches it when the last ends, so every
+ * descriptor of TTY_DEV reaches the screen of the programs running, as
+ * /dev/tty on Unix reaches the process's controlling terminal. Between programs
  * open() fails with ENXIO and the descriptors still open fail with EIO.
  *
  * write(): the bytes go through the tty (ANSI escapes, CP866, LF -> CRLF)
  * and the screen is flushed, so each write shows up at once.
  * read(): the keys, one key code per byte (keyboard.h), as sys_getkey()
- * gives them; only from the program's own task (the wait checks for a
- * kill and ends the program from there). Blocks until a key is pressed,
- * or fails with EAGAIN under O_NONBLOCK. No select() support.
+ * gives them, to the active process only; only from a process's own task
+ * (the wait checks for a kill and ends the process from there). Blocks
+ * until a key is pressed, or fails with EAGAIN under O_NONBLOCK. No select() support.
  */
 #include "ttydev.h"
 #include "exec_priv.h"

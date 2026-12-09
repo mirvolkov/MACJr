@@ -111,12 +111,6 @@ static void addline(const char *fmt, ...) {
   s_nlines++;
 }
 
-static void blank(void) {
-  if (s_nlines < MON_MAX_LINES) {
-    s_lines[s_nlines++][0] = '\0';
-  }
-}
-
 /* Green under 50%, yellow under 80%, red above. */
 static const char *load_color(int pct) {
   return pct < 50 ? "\x1b[92m" : (pct < 80 ? "\x1b[93m" : "\x1b[91m");
@@ -154,42 +148,167 @@ static void cpu_line(const cpu_sample_t *prev, const cpu_sample_t *cur) {
   addline("%s", text);
 }
 
-static void mem_line(const char *name, uint32_t caps) {
+/* "SRAM 120/337K  PSRAM 1500/8192K" */
+static int mem_part(char *out, size_t len, const char *name, uint32_t caps) {
   size_t total = heap_caps_get_total_size(caps);
   size_t used = total - heap_caps_get_free_size(caps);
-  addline("\x1b[97m%-6s %5u / %5u KB used", name, (unsigned)(used / 1024), (unsigned)(total / 1024));
+  return snprintf(out, len, "\x1b[96m%s \x1b[97m%u/%uK", name, (unsigned)(used / 1024), (unsigned)(total / 1024));
 }
 
-/* Rebuild the page's lines from the current stats. */
-static void build_lines(const cpu_sample_t *prev, const cpu_sample_t *cur) {
-  s_nlines = 0;
-  cpu_line(prev, cur);
-  blank();
-  addline("\x1b[96mMemory");
-  mem_line("SRAM", MALLOC_CAP_INTERNAL);
+static void mem_line(void) {
+  char text[sizeof(s_lines[0])];
+  int n = mem_part(text, sizeof(text), "SRAM", MALLOC_CAP_INTERNAL);
 #if CONFIG_SPIRAM
   if (esp_psram_is_initialized()) {
-    mem_line("PSRAM", MALLOC_CAP_SPIRAM);
+    n += snprintf(text + n, sizeof(text) - n, "  ");
+    mem_part(text + n, sizeof(text) - n, "PSRAM", MALLOC_CAP_SPIRAM);
   } else
 #endif
   {
-    addline("\x1b[97mPSRAM  disabled");
+    snprintf(text + n, sizeof(text) - n, "  \x1b[96mPSRAM \x1b[97moff");
   }
-  blank();
+  addline("%s", text);
+}
 
+/* ---- the process tree ---------------------------------------------------- */
+
+#define MAX_PROCS 8
+
+static monitor_procs_cb_t s_procs_cb;
+static monitor_proc_t s_procs[MAX_PROCS];
+static int s_nprocs;
+/* run time of each PID at the last refresh, for the CPU column */
+static struct {
+  int pid;
+  uint32_t runtime;
+} s_prev_rt[MAX_PROCS];
+static int s_nprev;
+
+void monitor_set_procs_cb(monitor_procs_cb_t cb) {
+  s_procs_cb = cb;
+}
+
+/* CPU share of process `p` since the last refresh, -1 if just seen. */
+static int proc_cpu(const monitor_proc_t *p, uint32_t wall) {
+  for (int i = 0; i < s_nprev; i++) {
+    if (s_prev_rt[i].pid == p->pid && wall > 0 && p->state != 'Z') {
+      uint32_t ran = p->runtime - s_prev_rt[i].runtime;
+      return ran >= wall ? 100 : (int)((uint64_t)ran * 100 / wall);
+    }
+  }
+  return -1;
+}
+
+static bool has_later_sibling(int idx) {
+  const monitor_proc_t *p = &s_procs[idx];
+  for (int i = 0; i < s_nprocs; i++) {
+    if (s_procs[i].ppid == p->ppid && s_procs[i].pid > p->pid) {
+      return true;
+    }
+  }
+  return false;
+}
+
+static int proc_index(int pid) {
+  for (int i = 0; i < s_nprocs; i++) {
+    if (s_procs[i].pid == pid) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+/* One line of the tree: "  12 S   3% ├─└─NAME" (CP866 box drawing). */
+static void proc_line(int idx, uint32_t wall) {
+  const monitor_proc_t *p = &s_procs[idx];
+  char tree[32] = "", cpu[16];
+  /* the ancestors' columns, outermost first: │ where one has a sibling below */
+  int chain[8], depth = 0;
+  for (int at = proc_index(p->ppid); at >= 0 && depth < 8; at = proc_index(s_procs[at].ppid)) {
+    chain[depth++] = at;
+  }
+  int n = 0;
+  for (int d = depth - 1; d >= 0 && n < (int)sizeof(tree) - 3; d--) {
+    tree[n++] = has_later_sibling(chain[d]) ? '\xB3' : ' '; /* │ */
+    tree[n++] = ' ';
+  }
+  tree[n++] = has_later_sibling(idx) ? '\xC3' : '\xC0'; /* ├ └ */
+  tree[n++] = '\xC4';                                    /* ─ */
+  tree[n] = '\0';
+  int pct = proc_cpu(p, wall);
+  if (pct < 0) {
+    snprintf(cpu, sizeof(cpu), "   -");
+  } else {
+    snprintf(cpu, sizeof(cpu), "%3d%%", pct);
+  }
+  const char *color = p->state == 'R' ? "\x1b[92m" : p->state == 'Z' ? "\x1b[90m" : "\x1b[97m";
+  addline("%s%5d %c %s \x1b[37m%s%s%s", color, p->pid, p->state, cpu, tree, color, p->name);
+}
+
+/* Depth first from the kernel, children in PID order. */
+static void proc_subtree(int ppid, uint32_t wall) {
+  /* children of `ppid` in PID order (a handful: plain selection) */
+  int last = -1;
+  for (;;) {
+    int next = -1;
+    for (int i = 0; i < s_nprocs; i++) {
+      if (s_procs[i].ppid == ppid && s_procs[i].pid > last && (next < 0 || s_procs[i].pid < s_procs[next].pid)) {
+        next = i;
+      }
+    }
+    if (next < 0) {
+      return;
+    }
+    proc_line(next, wall);
+    proc_subtree(s_procs[next].pid, wall);
+    last = s_procs[next].pid;
+  }
+}
+
+/* The header and the tree, the kernel (PID 0, CPU0's load) at its root. */
+static void proc_lines(const cpu_sample_t *prev, const cpu_sample_t *cur) {
+  uint32_t wall = cur->now - prev->now;
+  s_nprocs = s_procs_cb ? s_procs_cb(s_procs, MAX_PROCS) : 0;
+  addline("\x1b[93m  PID S  CPU NAME");
+  addline("\x1b[97m%5d %c %3d%% kernel", 0, 'R', cpu_load(prev, cur, 0));
+  proc_subtree(0, wall);
+  s_nprev = 0;
+  for (int i = 0; i < s_nprocs; i++) {
+    s_prev_rt[s_nprev].pid = s_procs[i].pid;
+    s_prev_rt[s_nprev++].runtime = s_procs[i].runtime;
+  }
+}
+
+/* Rebuild the page's lines from the current stats: one line per thing,
+ * as in top -- the summary, then the processes. */
+static void build_lines(const cpu_sample_t *prev, const cpu_sample_t *cur) {
+  s_nlines = 0;
+  cpu_line(prev, cur);
+  mem_line();
+
+  char line[sizeof(s_lines[0])];
+  int n;
   float celsius;
   if (s_tsens && temperature_sensor_get_celsius(s_tsens, &celsius) == ESP_OK) {
-    addline("\x1b[96mTemp   \x1b[97m%.1f C", celsius);
+    n = snprintf(line, sizeof(line), "\x1b[96mTemp \x1b[97m%.1fC", celsius);
   } else {
-    addline("\x1b[96mTemp   \x1b[97mn/a");
+    n = snprintf(line, sizeof(line), "\x1b[96mTemp \x1b[97mn/a");
   }
   time_t now = time(NULL);
   struct tm tm;
   localtime_r(&now, &tm);
   if (tm.tm_year >= 120) { /* year >= 2020: the clock has been set (NTP) */
-    addline("\x1b[96mTime   \x1b[97m%02d:%02d:%02d", tm.tm_hour, tm.tm_min, tm.tm_sec);
+    snprintf(line + n, sizeof(line) - n, "  \x1b[96mTime \x1b[97m%02d:%02d:%02d", tm.tm_hour, tm.tm_min,
+             tm.tm_sec);
   }
-  blank();
+  addline("%s", line);
+
+  uint64_t total, free_bytes;
+  if (sdcard_info(&total, &free_bytes) == ESP_OK) {
+    addline("\x1b[96mSD   \x1b[97m%lu/%lu MB free", (unsigned long)(free_bytes >> 20), (unsigned long)(total >> 20));
+  } else {
+    addline("\x1b[96mSD   \x1b[97mnot mounted");
+  }
 
   char ssid[NET_SSID_MAX + 1], ip[40];
   uint8_t mac[6];
@@ -201,23 +320,13 @@ static void build_lines(const cpu_sample_t *prev, const cpu_sample_t *cur) {
         *c = '?'; /* the font has no UTF-8 */
       }
     }
-    addline("\x1b[96mWi-Fi  \x1b[97m%.31s", ssid);
+    addline("\x1b[96mWiFi \x1b[97m%.14s \x1b[37m%s", ssid, ip);
   } else {
-    addline("\x1b[96mWi-Fi  \x1b[97mnot connected");
+    addline("\x1b[96mWiFi \x1b[97mnot connected");
   }
-  addline("\x1b[96m  MAC  \x1b[97m%02x:%02x:%02x:%02x:%02x:%02x", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
-  if (online) {
-    addline("\x1b[96m  IP   \x1b[97m%s", ip);
-  }
-  blank();
+  addline("\x1b[96mMAC  \x1b[97m%02x:%02x:%02x:%02x:%02x:%02x", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
 
-  uint64_t total, free_bytes;
-  if (sdcard_info(&total, &free_bytes) == ESP_OK) {
-    addline("\x1b[96mSD     \x1b[97m%lu / %lu MB free", (unsigned long)(free_bytes >> 20),
-            (unsigned long)(total >> 20));
-  } else {
-    addline("\x1b[96mSD     \x1b[97mnot mounted");
-  }
+  proc_lines(prev, cur);
 }
 
 static void mon_item(int index, char *text, size_t len, void *ctx) {
@@ -473,7 +582,7 @@ bool monitor_is_open(void) {
  * no arrows: ↑ ↓ are drawn as ^ v. CP866: А↑ БП В↑ С/П. */
 static const char *const s_help_lines[] = {
     "K     system monitor",
-    "Cx    kill the program",
+    "Cx    kill active process",
     "^v    screenshot",
     "\x80^    USB host on/off",
     "\x81\x8F    Wi-Fi on/off",
