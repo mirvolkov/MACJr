@@ -24,6 +24,7 @@ we fixed it.
 | 17 | [Copy, paste, delete](17-file-operations.md) | A file menu on F + В↑, an ordered chord, recursive copy and delete with progress and Cx to stop |
 | 18 | [/dev: the terminal as a file](18-dev.md) | `/dev/tty`, `printf()` on the screen, descriptors 0 to 2, a full VFS table, and a listable `/dev` |
 | 19 | [Updates without the card](19-updates.md) | Two firmware slots with rollback, programs on a flash partition as `/bin`, and updates over Wi-Fi or one cable command |
+| 20 | [Processes](20-processes.md) | The firmware as kernel, up to 4 processes on CPU1 with tree-shaped PIDs, spawn/wait/kill with cascading kills, and the monitor as `top` |
 
 For the compact list of every step so far, open issues and what comes
 next, see [roadmap.txt](roadmap.txt).

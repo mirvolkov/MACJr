@@ -1,37 +1,20 @@
 OS:
-- process model, signal mechanism (IPC), resource protection
+- untie apps from 40x15 screen (size is param of tty)
 - KERNEL
-  - process model (every .elf app as a task, up to 8, kernel as CPU 0, spawn/kill other processes)
-  - htop, monitor, PID
+  - signal dispatcher + app lifecycle
+  - per-app stack definition
 - unix-like src distribution model (compile, register, open by extension)
 - stream redirect model like /dev/uart > /db/log1.txt, or si5351 > /dev/i2c
-- bash/ssh + run wifi as AP 
-- signal dispatcher + app lifecycle
+- bash/ssh + run wifi as AP
+- stdio-based apps ls/cp/etc
 
 Extensions:
 - extend external port with SPI
-- VGA output with 80x25 screen size
+- sdcard in 4-bit SD/MMC mode (+ 2 pins wire requested)
 - UART DB9 output + pow inject + uart_set_line_inverse -> test radar, gps 
-- https://github.com/whstudio123/esp32-iq-tx
-- CAN bus 
+- CAN bus
 - NFC (needs extra hardware)
+- make second usb work as programming port for macos
 
 Apps:
-- graphic plotters, matrix op visualizer (alien-game style) 
-- CLAUDE aceess (get notification, show messages, get simple feedbacks)
-- vector-like companion app
-
-POSIX sources (cc):
-- stdin/stdout/stderr on tty, FILE* stdio, errno
-- termios raw mode, window size, ASCII keyboard
-- file ops: fopen/fgets/lseek/unlink/rename/stat/opendir, cwd
-- full libc + libm headers on the card
-- argv/env/exit, per-program stack size
-- multi-file builds, .a libs, mini make
-- curses-lite, conio shim
-- sockets over lwip
-- milestones: kilo, http client, sc
-
-Politics game:
-- python based. control with 1,2,3... keys or select from list with modified upython
-- preset scenarios
+- Politics game
