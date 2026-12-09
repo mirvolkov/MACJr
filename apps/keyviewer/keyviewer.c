@@ -7,15 +7,21 @@
  * A key is a crossing of a row pin (1, 12, 13, 14) and a column pin
  * (2..11); the codes run 128..159 over those crossings, row by row
  * (keyboard.h, components/hal/keyboard/keyboard.c). Chords (F + key)
- * light both keys. Keys from a USB keyboard show as ASCII.
+ * light both keys. K + key types a letter (KBD_ALPHA_MAP): then the
+ * keyboard shows its letter layer, K and the key lit; it shows it as soon
+ * as K goes down (keyboard_key_down(): /dev/kbrd sends K only on release,
+ * since K may start a chord). Other keys from a
+ * USB keyboard show as ASCII (a USB letter looks the same as K + key).
  *
  * Cx shows Cx; Cx twice in a row exits.
  *
  * The labels are CP866 (\x escapes, the text in the comments). The font
  * has no arrows: ↑ ↓ → ← ↔ are drawn as ^ v > < <->, ÷ × as / *.
  */
+#include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "keyboard.h"
 #include "macjr.h"
@@ -115,20 +121,53 @@ static void line(int row, const char *s) {
   out(buf);
 }
 
-/* The keyboard, with keys lit_a and lit_b (matrix codes, 0 = none) lit. */
-static void draw_keys(unsigned lit_a, unsigned lit_b) {
-  char buf[64];
+/* The character K + key `code` (matrix code) types, or 0. */
+static int alpha_of(unsigned code) {
+  if (code == RAW_CX)
+    code = KEY_MK_CX;
+  switch (code) {
+#define KV_ALPHA_CASE(key, ch) case key: return ch;
+    KBD_ALPHA_MAP(KV_ALPHA_CASE)
+#undef KV_ALPHA_CASE
+  }
+  return 0;
+}
+
+/* The key (matrix code) K + which types `ch`, or 0. */
+static unsigned key_of_alpha(int ch) {
+  for (int r = 0; r < 4; r++)
+    for (int c = 0; c < 8; c++)
+      if (alpha_of(s_keys[r][c].code) == ch)
+        return s_keys[r][c].code;
+  return 0;
+}
+
+/* The keyboard, with keys lit_a and lit_b (matrix codes, 0 = none) lit;
+ * `alpha`: label the keys with their K letters. */
+static void draw_layer(unsigned lit_a, unsigned lit_b, int alpha) {
+  char buf[64], label[8];
 
   for (int r = 0; r < 4; r++) {
     for (int c = 0; c < 8; c++) {
       const kv_key_t *k = &s_keys[r][c];
       int lit = k->code == lit_a || k->code == lit_b;
+      int ch = alpha ? alpha_of(k->code) : 0;
 
+      if (ch == ' ')
+        snprintf(label, sizeof(label), "spc");
+      else if (ch)
+        snprintf(label, sizeof(label), " %c", ch);
+      else
+        snprintf(label, sizeof(label), "%s", k->label);
       snprintf(buf, sizeof(buf), "\x1b[%d;%dH%s%-4s" C_OFF, GRID_ROW + r, 1 + c * 5,
-               lit ? C_LIT : C_KEY, k->label);
+               lit ? C_LIT : C_KEY, label);
       out(buf);
     }
   }
+}
+
+static void draw_keys(unsigned lit_a, unsigned lit_b) {
+  draw_layer(lit_a, lit_b, 0);
 }
 
 static const kv_key_t *find_key(unsigned code, int *row, int *col) {
@@ -196,6 +235,36 @@ static void show_chord(int i, unsigned code) {
   line(INFO_ROW + 4, buf);
 }
 
+/* A letter: K + `key` (matrix code), or the same character from USB. */
+static void show_alpha(int ch, unsigned key) {
+  char buf[64];
+  int r = 0, c = 0;
+  const kv_key_t *k = find_key(key, &r, &c);
+
+  draw_layer(KEY_MK_K, key, 1);
+  clear_info();
+  if (ch == ' ')
+    snprintf(buf, sizeof(buf), C_HEAD " Letter: space");
+  else
+    snprintf(buf, sizeof(buf), C_HEAD " Letter: '%c'", ch);
+  line(INFO_ROW, buf);
+  snprintf(buf, sizeof(buf), C_TEXT " Keys:   K + %s (row %d, col %d)", k->label, r, c);
+  line(INFO_ROW + 1, buf);
+  snprintf(buf, sizeof(buf), C_TEXT " Code:   %d (0x%02X), ASCII", ch, ch);
+  line(INFO_ROW + 2, buf);
+  line(INFO_ROW + 3, C_DIM " Hold K to type more letters");
+}
+
+/* K is down, nothing typed yet: the letter layer, K lit. */
+static void show_alpha_layer(void) {
+  draw_layer(KEY_MK_K, 0, 1);
+  clear_info();
+  line(INFO_ROW, C_HEAD " Key:    K held: letters");
+  line(INFO_ROW + 1, C_TEXT " Press a key for its letter");
+  line(INFO_ROW + 2, C_TEXT " (F: system monitor)");
+  line(INFO_ROW + 3, C_DIM " Let K go alone: K itself");
+}
+
 /* A key from a USB keyboard: ASCII 1..127. */
 static void show_ascii(int code) {
   char buf[64];
@@ -226,7 +295,8 @@ static void show_other(int code) {
 }
 
 int main(int argc, char *argv[], macjr_tty_t *tty) {
-  int last = -1;
+  int last = -1, k_down = 0;
+  int fd = open(KBD_DEV_PATH, O_RDONLY | O_NONBLOCK);
 
   s_tty = tty;
   out("\x1b[?25l\x1b[0m\x1b[2J");
@@ -237,7 +307,26 @@ int main(int argc, char *argv[], macjr_tty_t *tty) {
   macjr_display_flush(tty);
 
   for (;;) {
-    int code = sys_getkey(), i;
+    int code, i, k;
+    uint8_t byte;
+
+    /* our own non-blocking /dev/kbrd: it also gets the chords, which
+     * sys_getkey() drops; between keys watch K go down */
+    if (fd >= 0) {
+      if (read(fd, &byte, 1) != 1) {
+        k = keyboard_key_down(KEY_MK_K);
+        if (k && !k_down) {
+          show_alpha_layer();
+          macjr_display_flush(tty);
+        }
+        k_down = k;
+        sys_delay(10);
+        continue;
+      }
+      code = byte;
+    } else {
+      code = sys_getkey();
+    }
 
     if (code == KEY_ESC) {
       if (last == KEY_ESC)
@@ -253,6 +342,8 @@ int main(int argc, char *argv[], macjr_tty_t *tty) {
         show_chord(i, (unsigned) code);
       else
         show_other(code);
+    } else if (code > 0 && code < 128 && key_of_alpha(code)) {
+      show_alpha(code, key_of_alpha(code));
     } else if (code > 0 && code < 128) {
       show_ascii(code);
     } else {
@@ -261,6 +352,8 @@ int main(int argc, char *argv[], macjr_tty_t *tty) {
     last = code;
     macjr_display_flush(tty);
   }
+  if (fd >= 0)
+    close(fd);
   out("\x1b[0m\x1b[2J\x1b[H\x1b[?25h");
   return 0;
 }

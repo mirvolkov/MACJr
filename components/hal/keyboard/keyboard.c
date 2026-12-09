@@ -15,6 +15,9 @@
  * character device /dev/kbrd; Cx as KEY_ESC. A key that starts a chord
  * (s_chords) is held back while it is down: its partner turns the pair
  * into the chord's code, a release or any other key lets it through.
+ * K is the exception: a key (not F) pressed while K is down is sent as
+ * its letter (KBD_ALPHA_MAP), and so is every key after it until K goes
+ * up; K itself is then swallowed.
  * A key sent on press (not В↑, not a chord key) and held for
  * KBD_REPEAT_DELAY_MS is sent again every KBD_REPEAT_PERIOD_MS until it is
  * released or another key goes down.
@@ -273,27 +276,46 @@ static bool starts_chord(uint8_t code)
     return false;
 }
 
-/* A key went down: publish it, hold it back as a possible chord, or
- * complete the chord the held key started. `*held`: the key held back, 0
- * if none. True if `code` itself was published (it may auto-repeat). */
-static bool key_down(uint8_t code, uint8_t *held)
+/* The character K + `code` types (KBD_ALPHA_MAP), or 0. */
+static uint8_t alpha_of(uint8_t code)
 {
+    switch (code) {
+#define KBD_ALPHA_CASE(key, ch) case key: return ch;
+    KBD_ALPHA_MAP(KBD_ALPHA_CASE)
+#undef KBD_ALPHA_CASE
+    }
+    return 0;
+}
+
+/* A key went down: publish it (or its letter), hold it back as a possible
+ * chord, or complete the chord the held key started. `*held`: the key
+ * held back, 0 if none. `*alpha`: K is down and has typed a letter. Returns
+ * the code published for `code` itself (it may auto-repeat), 0 if none. */
+static uint8_t key_down(uint8_t code, uint8_t *held, bool *alpha)
+{
+    uint8_t ch = code != KEY_MK_F ? alpha_of(code) : 0;
+    if (ch && (*alpha || *held == KEY_MK_K)) {
+        *held = 0;
+        *alpha = true;
+        key_publish(ch);
+        return ch;
+    }
     if (*held) {
         uint8_t chord = chord_of(*held, code);
         if (chord) {
             *held = 0;
             key_publish(chord);
-            return false;
+            return 0;
         }
         key_publish(*held); /* not a chord: the held key came first */
         *held = 0;
     }
     if (starts_chord(code)) {
         *held = code;
-        return false;
+        return 0;
     }
     key_publish(code);
-    return true;
+    return code;
 }
 
 /* Keys that auto-repeat: any sent on press, except В↑ (it opens, confirms,
@@ -304,10 +326,13 @@ static bool key_repeats(uint8_t code)
     return code != KEY_MK_ENTER;
 }
 
-/* A key went up: if it was held back, it was pressed alone. */
-static void key_up(uint8_t code, uint8_t *held)
+/* A key went up: if it was held back, it was pressed alone. K that typed
+ * letters ends them and is not sent. */
+static void key_up(uint8_t code, uint8_t *held, bool *alpha)
 {
-    if (*held == code) {
+    if (code == KEY_MK_K && *alpha) {
+        *alpha = false;
+    } else if (*held == code) {
         *held = 0;
         key_publish(code);
     }
@@ -316,7 +341,9 @@ static void key_up(uint8_t code, uint8_t *held)
 static void scan_task(void *arg)
 {
     uint8_t held = 0;   /* key held back as the start of a chord */
+    bool alpha = false; /* K is down and typing letters */
     uint8_t repeat = 0; /* key being auto-repeated, 0 if none */
+    uint8_t repeat_out = 0; /* what it sends: the key's code or its letter */
     TickType_t repeat_at = 0;
     uint16_t raw[KBD_ROWS], prev_raw[KBD_ROWS] = { 0 };
     TickType_t last_wake = xTaskGetTickCount();
@@ -339,19 +366,21 @@ static void scan_task(void *arg)
                              s_rows[r].kbd_pin, s_cols[c].kbd_pin);
                     uint8_t code = s_keycode[r][c];
                     /* the newest key takes over the repeat, like a PC keyboard */
-                    repeat = key_down(code, &held) && key_repeats(code) ? code : 0;
+                    repeat_out = key_down(code, &held, &alpha);
+                    repeat = repeat_out && key_repeats(repeat_out) ? code : 0;
                     repeat_at = xTaskGetTickCount() + pdMS_TO_TICKS(KBD_REPEAT_DELAY_MS);
                 } else {
-                    if (s_keycode[r][c] == repeat) {
+                    /* K up ends a repeating letter too */
+                    if (s_keycode[r][c] == repeat || (s_keycode[r][c] == KEY_MK_K && alpha)) {
                         repeat = 0;
                     }
-                    key_up(s_keycode[r][c], &held);
+                    key_up(s_keycode[r][c], &held, &alpha);
                 }
             }
             s_stable[r] ^= changed;
         }
         if (repeat && (int32_t)(xTaskGetTickCount() - repeat_at) >= 0) {
-            key_publish(repeat);
+            key_publish(repeat_out);
             repeat_at += pdMS_TO_TICKS(KBD_REPEAT_PERIOD_MS);
         }
         s_scans++;

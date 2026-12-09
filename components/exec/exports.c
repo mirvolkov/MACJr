@@ -57,6 +57,7 @@ extern long long __lshrdi3(long long, int);
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "ir_rx.h"
+#include "keyboard.h"
 #include "ir_tx.h"
 #include "macjr.h"
 #include "mic.h"
@@ -76,6 +77,7 @@ extern const unsigned char macjr_font_builtin_8x16[256][16];
 const struct esp_elfsym g_exec_exports[] = {
   /* MacJr API (sdk/include/macjr.h) */
   ESP_ELFSYM_EXPORT(sys_getkey),
+  ESP_ELFSYM_EXPORT(keyboard_key_down),
   ESP_ELFSYM_EXPORT(sys_millis),
   ESP_ELFSYM_EXPORT(sys_delay),
   ESP_ELFSYM_EXPORT(sys_cpu),

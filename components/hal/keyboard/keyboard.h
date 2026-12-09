@@ -27,9 +27,13 @@ extern "C" {
  *    key pressed while one is held sends the held key first. F + В↑ only
  *    counts with F pressed first, so В↑ alone is still sent on press.
  *
+ * Letters: while K is held, every other key but F is sent as an ASCII
+ * character instead (KBD_ALPHA_MAP), and K itself is then not sent at all;
+ * keep K down to type several. K + F stays the KEY_MK_F_K chord.
+ *
  * Auto-repeat: a key sent on press and held for 0.3 s is sent again every
  * 0.1 s until it is released or another key is pressed. В↑ and the chord
- * keys (sent on release) never repeat. */
+ * keys (sent on release) never repeat; letters do. */
 #define KBD_DEV_PATH "/dev/kbrd"
 
 /* Raw key codes, not yet mapped to ASCII: the 32 keys are numbered
@@ -93,6 +97,26 @@ extern "C" {
 #define KEY_MK_SP       152 /* С/П run / stop */
 #define KEY_MK_UPDOWN   128 /* ↑↓  built-in memory exchange */
 #define KEY_MK_A_UP     129 /* А↑  set built-in memory address */
+
+/* K + key -> ASCII, X(key code, character). a..e are the MK-52 register
+ * letters printed on . /-/ ВП Cx В↑; f..z run over the other keys in
+ * reading order (rows top to bottom, left to right); the four left in the
+ * bottom row give '_' '/' '.' and space.
+ *
+ *          col 1  col 2  col 3  col 4  col 5  col 6  col 7  col 8
+ *  row 1   F      f      g      h      i      j      k      l
+ *  row 2   K      m      n      o      p      q      r      s
+ *  row 3   t      u      v      w      x      y      z      e
+ *  row 4   _      /      .      space  a      b      c      d       */
+#define KBD_ALPHA_MAP(X) \
+    X(KEY_MK_STEP_FWD, 'f') X(KEY_MK_P_TO_X, 'g') X(KEY_MK_7, 'h') \
+    X(KEY_MK_8, 'i') X(KEY_MK_9, 'j') X(KEY_MK_MINUS, 'k') X(KEY_MK_DIV, 'l') \
+    X(KEY_MK_STEP_BCK, 'm') X(KEY_MK_X_TO_P, 'n') X(KEY_MK_4, 'o') \
+    X(KEY_MK_5, 'p') X(KEY_MK_6, 'q') X(KEY_MK_PLUS, 'r') X(KEY_MK_MUL, 's') \
+    X(KEY_MK_UPDOWN, 't') X(KEY_MK_VO, 'u') X(KEY_MK_BP, 'v') X(KEY_MK_1, 'w') \
+    X(KEY_MK_2, 'x') X(KEY_MK_3, 'y') X(KEY_MK_SWAP, 'z') X(KEY_MK_ENTER, 'e') \
+    X(KEY_MK_A_UP, '_') X(KEY_MK_SP, '/') X(KEY_MK_PP, '.') X(KEY_MK_0, ' ') \
+    X(KEY_MK_DOT, 'a') X(KEY_MK_NEG, 'b') X(KEY_MK_EE, 'c') X(KEY_MK_CX, 'd')
 
 /* Chords: two keys held together. */
 #define KEY_MK_F_K      160 /* F and K: system monitor */
