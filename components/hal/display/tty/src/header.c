@@ -10,14 +10,19 @@
 #define COLOR_BARS  "\x1b[0;37m"
 #define COLOR_TITLE "\x1b[0;97;40m"
 
-void macjr_tty_header(macjr_tty_t *tty, const char *title) {
-  char bars[64];
+/* `n` header bars, a chunk at a time: the tty may be of any width. */
+static void write_bars(macjr_tty_t *tty, int n) {
+  char bars[32];
   memset(bars, MACJR_TTY_HEADER_CHAR, sizeof(bars));
-
-  int cols = macjr_tty_winsize(tty)->ws_col;
-  if (cols > (int)sizeof(bars)) {
-    cols = sizeof(bars);
+  while (n > 0) {
+    int k = n < (int)sizeof(bars) ? n : (int)sizeof(bars);
+    macjr_tty_write(tty, bars, k);
+    n -= k;
   }
+}
+
+void macjr_tty_header(macjr_tty_t *tty, const char *title) {
+  int cols = macjr_tty_cols(tty);
   int len = (int)strlen(title);
   if (len > cols - 2) {
     len = cols - 2; /* no room for bars, keep the brackets */
@@ -27,13 +32,12 @@ void macjr_tty_header(macjr_tty_t *tty, const char *title) {
 
   const char *home = "\x1b[1;1H\x1b[0m" COLOR_BARS;
   macjr_tty_write(tty, home, strlen(home));
-  macjr_tty_write(tty, bars, left);
+  write_bars(tty, left);
   macjr_tty_write(tty, "[" COLOR_TITLE, 1 + strlen(COLOR_TITLE));
   macjr_tty_write(tty, title, len);
   macjr_tty_write(tty, COLOR_BARS "]", strlen(COLOR_BARS) + 1);
-  macjr_tty_write(tty, bars, right);
-  /* a full row wraps the cursor to row 2; place it there explicitly in
-   * case the tty is narrower or wider than 40 */
+  write_bars(tty, right);
+  /* a full row wraps the cursor to row 2: place it there either way */
   const char *done = "\x1b[0m\x1b[2;1H";
   macjr_tty_write(tty, done, strlen(done));
 }

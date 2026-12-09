@@ -1,5 +1,5 @@
 /*
- * LIFE.ELF -- Conway's Game of Life on the full 320x240 panel, with a
+ * LIFE.ELF -- Conway's Game of Life on a 320x240 panel, with a
  * bit-parallel 32-bit SWAR engine (life_swar.c): one bit per cell, 32 cells
  * advanced per machine word. (Vector-unit and matrix-multiply backends were
  * tried too; this scalar SWAR one was fastest, so it is the keeper.)
@@ -115,6 +115,10 @@ static void draw(macjr_hal_display_t *d, const uint32_t *g) {
 int main(int argc, char *argv[], macjr_tty_t *tty) {
     macjr_hal_display_t *d = macjr_tty_display(tty);
     if (!d || !d->blit_1bpp_mask) {
+        return 1;
+    }
+    if (d->width_px < GW || d->height_px < GH) { /* the engine's grid is fixed */
+        printf("LIFE needs a %dx%d display\n", GW, GH);
         return 1;
     }
 

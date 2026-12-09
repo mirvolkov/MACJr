@@ -8,7 +8,7 @@
 #define ROW_TITLE 3
 #define ROW_VALUE 5
 #define ROW_STATE 6
-#define ROW_HINT  15
+#define ROW_HINT  macjr_tty_rows(tty) /* the bottom row */
 
 /* Move to row r (1-based), print the formatted text, clear the rest. */
 static void line(int r, const char *fmt, ...)

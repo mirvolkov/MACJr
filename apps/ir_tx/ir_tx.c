@@ -57,11 +57,14 @@
 #define KEY_PROTO  KEY_MK_SP       /* С/П */
 #define KEY_DEL    KEY_MK_STEP_BCK /* ←ШГ */
 
+/* Rows from the tty's size: the list from row 2 down to the status and
+ * hint lines at the bottom. */
 #define ROW_LIST   2
-#define LIST_ROWS  12
-#define ROW_STATUS 14
-#define ROW_HINT   15
-#define COLS       40
+#define ROW_HINT   macjr_tty_rows(s_tty)
+#define ROW_STATUS (ROW_HINT - 1)
+#define LIST_ROWS  (ROW_STATUS - ROW_LIST)
+#define WIN_W      32
+#define WIN_H      7
 #define POLL_MS    100 /* how often a monitor redraw is checked */
 
 #define MAX_CODES 100
@@ -87,7 +90,7 @@ static macjr_tty_list_t s_list;
 static char s_status[48];
 
 /* The manual window */
-static const macjr_tty_window_t s_win = {4, 5, 32, 7};
+static macjr_tty_window_t s_win; /* centered (main) */
 static bool s_manual;
 static int s_field; /* 0 address, 1 command */
 static ir_proto_t s_mproto = IR_PROTO_NEC;
@@ -490,7 +493,8 @@ int main(int argc, char *argv[], macjr_tty_t *tty) {
   s_tty = tty;
   s_status[0] = '\0';
   s_manual = false;
-  macjr_tty_list_init(&s_list, ROW_LIST, 1, COLS, LIST_ROWS, code_item, NULL);
+  macjr_tty_list_init(&s_list, ROW_LIST, 1, macjr_tty_cols(s_tty), LIST_ROWS, code_item, NULL);
+  macjr_tty_window_center(s_tty, &s_win, WIN_W, WIN_H);
   load();
   macjr_tty_list_set_count(&s_list, s_count);
 

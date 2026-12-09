@@ -13,7 +13,7 @@
  * Holding F alone (HELP_HOLD_MS) puts up a window with the F + key
  * chords over the screen, until F is let go or a key comes in.
  *
- * Every line fits the 40x15 text screen.
+ * Every line fits a 40-column screen; the page takes the tty's size.
  */
 #include "monitor.h"
 
@@ -90,10 +90,10 @@ static void out(const char *s) {
 }
 
 /* The page is built as a list of lines and shown through the scrollable
- * list widget (rows 2-14, scroll bar in the last column), so it can hold
- * more than fits on screen. */
+ * list widget (from row 2 to the row above the bottom edge, scroll bar in
+ * the last column), so it can hold more than fits on screen. */
 #define MON_VIEW_ROW 2
-#define MON_VIEW_H   13
+#define MON_VIEW_H   (macjr_tty_rows(s_mon) - 2) /* the edges */
 #define MON_MAX_LINES 32
 static char s_lines[MON_MAX_LINES][128];
 static int s_nlines;
@@ -342,7 +342,8 @@ static void mon_item(int index, char *text, size_t len, void *ctx) {
  *   ╚═[F+K close  P->x x->P]═════════════════╝
  *
  * (the hint stays clear of the USB badge in the bottom-right corner) */
-#define MON_COLS     40
+#define MON_COLS_MAX 160 /* the widest tty drawn */
+#define MON_COLS     (macjr_tty_cols(s_mon) > MON_COLS_MAX ? MON_COLS_MAX : macjr_tty_cols(s_mon))
 #define COLOR_FRAME  "\x1b[0;37m"
 #define COLOR_TITLE  "\x1b[0;97;40m"
 #define COLOR_HINT   "\x1b[0;90;40m"
@@ -350,16 +351,17 @@ static void mon_item(int index, char *text, size_t len, void *ctx) {
 /* A horizontal edge on `row`: corners l and r, ═ between, `label` in
  * brackets at column `col` (0-based; -1 centers it). */
 static void edge(int row, char l, char r, const char *label, const char *color, int col) {
-  char bars[MON_COLS + 1];
+  char bars[MON_COLS_MAX + 1];
+  int cols = MON_COLS;
   int len = (int)strlen(label);
-  memset(bars, '\xCD', MON_COLS); /* ═ */
+  memset(bars, '\xCD', cols); /* ═ */
   bars[0] = l;
-  bars[MON_COLS - 1] = r;
-  bars[MON_COLS] = '\0';
+  bars[cols - 1] = r;
+  bars[cols] = '\0';
   if (col < 0) {
-    col = (MON_COLS - (len + 2)) / 2;
+    col = (cols - (len + 2)) / 2;
   }
-  char buf[160];
+  char buf[MON_COLS_MAX + 96];
   snprintf(buf, sizeof(buf), "\x1b[%d;1H" COLOR_FRAME "%.*s[%s%s" COLOR_FRAME "]%s\x1b[0m", row, col, bars,
            color, label, bars + col + len + 2);
   out(buf);

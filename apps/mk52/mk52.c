@@ -35,7 +35,7 @@
 #define STATUS_ROW 8
 
 #define DISP_ROW 4 /* the VFD digit line */
-#define DISP_WIDTH 39 /* right-aligned, ending in column 39 */
+#define DISP_WIDTH (macjr_tty_cols(s_tty) - 1) /* right-aligned, a column short of the edge */
 
 #define TXT_TITLE "\x9D\xAB\xA5\xAA\xE2\xE0\xAE\xAD\xA8\xAA\xA0 \x8C\x8A-52" /* Электроника МК-52 */
 #define TXT_AUTO "\x80\x82\x92"   /* АВТ: run mode */
@@ -99,7 +99,7 @@ static void draw_static(void) {
 
 /* The VFD digit line: plain red text, right-aligned. */
 static void draw_disp(const char *s) {
-  char line[64];
+  char line[256];
   snprintf(line, sizeof(line), "\x1b[%d;1H\x1b[K\x1b[91m%*s", DISP_ROW, DISP_WIDTH, s);
   out(line);
   macjr_display_flush(s_tty);

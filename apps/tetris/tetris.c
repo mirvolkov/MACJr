@@ -1,8 +1,9 @@
 /*
- * TETRIS.ELF -- Tetris in the text console (landscape 40x15). A console app:
- * it draws only through the tty, with CP866 block and box-drawing glyphs and
- * ANSI colour. A 10x13 well on the left (two characters per cell, so the cells
- * look square), a status panel on the right.
+ * TETRIS.ELF -- Tetris in the text console. A console app: it draws only
+ * through the tty, with CP866 block and box-drawing glyphs and ANSI colour.
+ * A well 10 wide on the left (two characters per cell, so the cells look
+ * square) as tall as the tty allows (13 on the 40x15 screen), a status
+ * panel on the right.
  *
  * Keys (MK-52 digits): 1 left, 3 right, 2 soft-drop, 5 rotate, 0 pause;
  * В↑ hard-drop, Cx exit. After a game over, В↑ starts again.
@@ -21,8 +22,13 @@
 #include "monitor.h"
 #include "tty/tty.h"
 
-#define GW 10 /* well columns */
-#define GH 13 /* well rows (fits 15 text rows with a border) */
+#define GW     10 /* well columns */
+#define GH_MIN 8
+#define GH_MAX 40
+#define PANEL  (2 + GW * 2 + 3) /* panel column: the well, its frame, a gap */
+
+static int s_gh;   /* well rows: the tty's, less the frame (main) */
+static int s_rows; /* tty rows: the hints sit at the bottom */
 
 /* CP866 box-drawing + block glyphs */
 #define TL "\xC9"       /* ╔ */
@@ -51,7 +57,7 @@ static const piece_t PIECES[7] = {
     {{{2, 0}, {0, 1}, {1, 1}, {2, 1}}, 3}, /* L */
 };
 
-static uint8_t s_board[GH][GW]; /* 0 empty, else piece type+1 */
+static uint8_t s_board[GH_MAX][GW]; /* 0 empty, else piece type+1 */
 static int s_type, s_rot, s_px, s_py, s_next;
 static unsigned s_score, s_lines, s_level;
 static bool s_over, s_paused;
@@ -87,7 +93,7 @@ static bool collides(int type, int rot, int px, int py) {
     cells_of(type, rot, px, py, c);
     for (int i = 0; i < 4; i++) {
         int x = c[i][0], y = c[i][1];
-        if (x < 0 || x >= GW || y < 0 || y >= GH || s_board[y][x]) {
+        if (x < 0 || x >= GW || y < 0 || y >= s_gh || s_board[y][x]) {
             return true;
         }
     }
@@ -112,7 +118,7 @@ static void lock_piece(void) {
         s_board[c[i][1]][c[i][0]] = (uint8_t)(s_type + 1);
     }
     int cleared = 0;
-    for (int y = GH - 1; y >= 0; y--) {
+    for (int y = s_gh - 1; y >= 0; y--) {
         bool full = true;
         for (int x = 0; x < GW; x++) {
             if (!s_board[y][x]) {
@@ -157,10 +163,12 @@ static size_t s_n;
 
 static void put(const char *s) {
     size_t l = strlen(s);
-    if (s_n + l < sizeof s_buf) {
-        memcpy(s_buf + s_n, s, l);
-        s_n += l;
+    if (s_n + l > sizeof s_buf) { /* full: out with it, the screen shows it at the flush */
+        macjr_tty_write(s_tty, s_buf, s_n);
+        s_n = 0;
     }
+    memcpy(s_buf + s_n, s, l);
+    s_n += l;
 }
 
 static void at(int row, int col) {
@@ -170,7 +178,7 @@ static void at(int row, int col) {
 }
 
 static void render(void) {
-    uint8_t grid[GH][GW];
+    uint8_t grid[GH_MAX][GW];
     memcpy(grid, s_board, sizeof grid);
     if (!s_over) {
         int c[4][2];
@@ -185,14 +193,14 @@ static void render(void) {
     s_n = 0;
     put("\033[2J");
 
-    /* well: top border, 13 rows, bottom border (ANSI rows 1..15) */
+    /* well: top border, s_gh rows, bottom border (every row of the tty) */
     at(1, 1);
     put(TL);
     for (int i = 0; i < GW * 2; i++) {
         put(HZ);
     }
     put(TR);
-    for (int y = 0; y < GH; y++) {
+    for (int y = 0; y < s_gh; y++) {
         at(y + 2, 1);
         put(VT);
         for (int x = 0; x < GW; x++) {
@@ -209,49 +217,50 @@ static void render(void) {
         }
         put(VT);
     }
-    at(GH + 2, 1);
+    at(s_gh + 2, 1);
     put(BL);
     for (int i = 0; i < GW * 2; i++) {
         put(HZ);
     }
     put(BR);
 
-    /* status panel, right of the well (well ends at column 22) */
+    /* status panel, right of the well; the hints at the bottom */
     char b[24];
-    at(1, 25);
+    at(1, PANEL);
     put("\033[97mTETRIS\033[0m");
-    at(3, 25);
+    at(3, PANEL);
     put("NEXT");
     int nc[4][2];
     cells_of(s_next, 0, 0, 0, nc);
     for (int i = 0; i < 4; i++) {
-        at(5 + nc[i][1], 26 + nc[i][0] * 2);
+        at(5 + nc[i][1], PANEL + 1 + nc[i][0] * 2);
         snprintf(b, sizeof b, "\033[%sm" BLK "\033[0m", PCOLOR[s_next]);
         put(b);
     }
-    at(9, 25);
+    at(9, PANEL);
     put("\033[94mSCORE\033[0m");
-    at(10, 25);
+    at(10, PANEL);
     snprintf(b, sizeof b, "%u", s_score);
     put(b);
-    at(11, 25);
+    at(11, PANEL);
     snprintf(b, sizeof b, "\033[94mLINES\033[0m %u", s_lines);
     put(b);
-    at(12, 25);
+    at(12, PANEL);
     snprintf(b, sizeof b, "\033[94mLEVEL\033[0m %u", s_level);
     put(b);
-    at(14, 25);
+    at(s_rows - 1, PANEL);
     put("1 3 2 5 0");
-    at(15, 25);
+    at(s_rows, PANEL);
     put("Cx exit");
 
+    int mid = 2 + s_gh / 2; /* messages over the middle of the well */
     if (s_over) {
-        at(6, 3);
+        at(mid - 2, 3);
         put("\033[91m" " GAME OVER " "\033[0m");
-        at(8, 3);
+        at(mid, 3);
         put("\033[97m" "  \x18 again  " "\033[0m");
     } else if (s_paused) {
-        at(7, 4);
+        at(mid - 1, 4);
         put("\033[97m" " PAUSED " "\033[0m");
     }
 
@@ -298,6 +307,12 @@ int main(int argc, char *argv[], macjr_tty_t *tty) {
     (void)argc;
     (void)argv;
     s_tty = tty;
+    s_rows = macjr_tty_rows(tty);
+    s_gh = s_rows - 2 > GH_MAX ? GH_MAX : s_rows - 2;
+    if (s_gh < GH_MIN || macjr_tty_cols(tty) < PANEL + 9) { /* "1 3 2 5 0" */
+        printf("TETRIS: the screen is too small\n");
+        return 1;
+    }
     s_rng ^= sys_millis() * 2654435761u;
     if (!s_rng) {
         s_rng = 1;

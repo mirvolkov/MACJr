@@ -17,7 +17,7 @@
 #define G_H  '\xCD' /* ═ */
 #define G_V  '\xBA' /* ║ */
 
-#define WIN_MAX 64 /* widest window, in cells */
+#define WIN_MAX 160 /* widest window, in cells */
 
 static void write_str(macjr_tty_t *tty, const char *s) {
   macjr_tty_write(tty, s, strlen(s));

@@ -1,8 +1,9 @@
 /*
- * SNAKE.ELF -- Snake in the text console (landscape 40x15). A console app:
- * it draws only through the tty, with CP866 block and box-drawing glyphs and
- * ANSI colour. A 13x13 field on the left (two characters per cell, so the
- * cells look square), a status panel on the right.
+ * SNAKE.ELF -- Snake in the text console. A console app: it draws only
+ * through the tty, with CP866 block and box-drawing glyphs and ANSI colour.
+ * The field on the left (two characters per cell, so the cells look
+ * square) takes the tty's height and the width the status panel on the
+ * right leaves: 13x13 on the 40x15 screen.
  *
  * Keys as in Tetris (MK-52 digits, an inverted T): 5 up, 1 left, 3 right,
  * 2 down, 0 pause; Cx exit. After a game over, В↑ starts again.
@@ -26,10 +27,17 @@
 #include "monitor.h"
 #include "tty/tty.h"
 
-#define GW 13 /* field columns */
-#define GH 13 /* field rows (fits 15 text rows with a border) */
-#define MAXLEN (GW * GH)
-#define PANEL 30 /* panel column, right of the field (ends at column 28) */
+#define PANEL_W 10 /* "LEVEL 1234" */
+#define GW_MIN  6
+#define GH_MIN  4
+#define GW_MAX  120 /* cell coordinates are bytes */
+
+/* The field, from the tty's size (layout()): GH rows inside the frame,
+ * GW cells across what the panel leaves (a gap and a column at the right
+ * edge kept free). */
+static int GW, GH, MAXLEN;
+static int PANEL;  /* panel column, right of the field */
+static int ROWS;   /* tty rows: the hints sit at the bottom */
 
 /* CP866 box-drawing + block glyphs */
 #define TL "\xC9"      /* ╔ */
@@ -48,8 +56,9 @@ enum { UP, RIGHT, DOWN, LEFT };
 static const int8_t DX[4] = {0, 1, 0, -1};
 static const int8_t DY[4] = {-1, 0, 1, 0};
 
-static uint8_t s_occ[GH][GW];             /* 1: snake */
-static uint8_t s_x[MAXLEN], s_y[MAXLEN]; /* the body, a ring: head at s_head */
+static uint8_t *s_occ;        /* GH rows of GW, 1: snake */
+static uint8_t *s_x, *s_y;    /* MAXLEN each: the body, a ring, head at s_head */
+#define OCC(x, y) s_occ[(y) * GW + (x)]
 static int s_head, s_len;
 static int s_dir;
 static int s_queue[2], s_queued; /* turns typed ahead, one per step */
@@ -74,10 +83,12 @@ static size_t s_n;
 
 static void put(const char *s) {
     size_t l = strlen(s);
-    if (s_n + l < sizeof s_buf) {
-        memcpy(s_buf + s_n, s, l);
-        s_n += l;
+    if (s_n + l > sizeof s_buf) { /* full: out with it, the screen shows it at flush() */
+        macjr_tty_write(s_tty, s_buf, s_n);
+        s_n = 0;
     }
+    memcpy(s_buf + s_n, s, l);
+    s_n += l;
 }
 
 static void at(int row, int col) {
@@ -155,20 +166,22 @@ static void render(void) {
     at(6, PANEL);
     put("\033[94mLENGTH\033[0m");
     panel();
-    at(12, PANEL);
+    at(ROWS - 3, PANEL);
     put("5 1 3 2");
-    at(13, PANEL);
+    at(ROWS - 2, PANEL);
     put("0 pause");
-    at(15, PANEL);
+    at(ROWS, PANEL);
     put("Cx exit");
 
+    /* messages centered over the field */
+    int mid = 2 + GH / 2, col = 2 + (GW * 2 - 11) / 2; /* 11: " GAME OVER " */
     if (s_over) {
-        at(7, 9);
+        at(mid - 1, col);
         put("\033[91m" " GAME OVER " "\033[0m");
-        at(9, 9);
+        at(mid + 1, col);
         put("\033[97m" "  \x18 again  " "\033[0m");
     } else if (s_paused) {
-        at(8, 11);
+        at(mid, col + 1);
         put("\033[97m" " PAUSED " "\033[0m");
     }
     flush();
@@ -186,7 +199,7 @@ static void place_food(void) {
     int n = (int)(rnd() % (uint32_t)empty);
     for (int y = 0; y < GH; y++) {
         for (int x = 0; x < GW; x++) {
-            if (!s_occ[y][x] && n-- == 0) {
+            if (!OCC(x, y) && n-- == 0) {
                 s_fx = x;
                 s_fy = y;
                 return;
@@ -196,13 +209,13 @@ static void place_food(void) {
 }
 
 static void reset(void) {
-    memset(s_occ, 0, sizeof s_occ);
+    memset(s_occ, 0, (size_t)MAXLEN);
     s_len = 3;
     s_head = s_len - 1;
     for (int i = 0; i < s_len; i++) { /* in the middle, heading right */
         s_x[i] = (uint8_t)(GW / 2 - 2 + i);
         s_y[i] = GH / 2;
-        s_occ[s_y[i]][s_x[i]] = 1;
+        OCC(s_x[i], s_y[i]) = 1;
     }
     s_dir = RIGHT;
     s_queued = 0;
@@ -241,11 +254,11 @@ static bool step(void) {
     bool grow = nx == s_fx && ny == s_fy;
     int tail = (s_head - s_len + 1 + MAXLEN) % MAXLEN;
     if (!grow) {
-        s_occ[s_y[tail]][s_x[tail]] = 0; /* the tail moves on: the head may take its cell */
+        OCC(s_x[tail], s_y[tail]) = 0; /* the tail moves on: the head may take its cell */
     }
-    if (s_occ[ny][nx]) {
+    if (OCC(nx, ny)) {
         if (!grow) {
-            s_occ[s_y[tail]][s_x[tail]] = 1;
+            OCC(s_x[tail], s_y[tail]) = 1;
         }
         return false;
     }
@@ -257,7 +270,7 @@ static bool step(void) {
     s_head = (s_head + 1) % MAXLEN;
     s_x[s_head] = (uint8_t)nx;
     s_y[s_head] = (uint8_t)ny;
-    s_occ[ny][nx] = 1;
+    OCC(nx, ny) = 1;
     cell(nx, ny, C_HEAD);
 
     if (grow) {
@@ -274,10 +287,39 @@ static bool step(void) {
     return true;
 }
 
+/* The field from the tty's size; false if it is too small for a game. */
+static bool layout(void) {
+    ROWS = macjr_tty_rows(s_tty);
+    GH = ROWS - 2;
+    GW = (macjr_tty_cols(s_tty) - 2 - 1 - PANEL_W - 1) / 2; /* frame, gap, panel, free column */
+    if (GW > GW_MAX) {
+        GW = GW_MAX;
+    }
+    if (GH > GW_MAX) {
+        GH = GW_MAX;
+    }
+    MAXLEN = GW * GH;
+    PANEL = 2 + GW * 2 + 2;
+    return GW >= GW_MIN && GH >= GH_MIN;
+}
+
 int main(int argc, char *argv[], macjr_tty_t *tty) {
     (void)argc;
     (void)argv;
     s_tty = tty;
+    if (!layout()) {
+        printf("SNAKE: the screen is too small\n");
+        return 1;
+    }
+    s_occ = malloc((size_t)MAXLEN);
+    s_x = malloc((size_t)MAXLEN);
+    s_y = malloc((size_t)MAXLEN);
+    if (!s_occ || !s_x || !s_y) {
+        free(s_occ);
+        free(s_x);
+        free(s_y);
+        return 1;
+    }
     s_rng ^= sys_millis() * 2654435761u;
     if (!s_rng) {
         s_rng = 1;
@@ -352,5 +394,8 @@ done:
     if (fd >= 0) {
         close(fd);
     }
+    free(s_occ);
+    free(s_x);
+    free(s_y);
     return 0;
 }

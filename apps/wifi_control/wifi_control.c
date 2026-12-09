@@ -46,15 +46,15 @@
 #define KEY_BACK KEY_ESC         /* Cx */
 #define KEY_DEL  KEY_MK_STEP_BCK /* ←ШГ */
 
+/* Rows from the tty's size: the list from row 2 down to the hint on the
+ * bottom row. */
 #define ROW_LIST   2
-#define LIST_ROWS  13
-#define ROW_HINT   15
-#define COLS       40
+#define ROW_HINT   macjr_tty_rows(s_tty)
+#define LIST_ROWS  (ROW_HINT - ROW_LIST)
+#define BAR_W      5 /* the signal bar, "*****" */
 
-/* Password window */
-#define WIN_ROW  6
-#define WIN_COL  3
-#define WIN_W    36 /* frame included */
+/* Password window: centered, two cells short of each side */
+#define WIN_W    (macjr_tty_cols(s_tty) - 4) /* frame included */
 #define WIN_H    6
 #define PASS_MIN 8  /* WPA */
 
@@ -80,7 +80,7 @@ static macjr_tty_list_t s_list;
 static screen_t s_screen;
 static char s_pass[NET_PASS_MAX + 1];
 static const char *s_msg; /* in the password window, with its color (SGR foreground) */
-static const macjr_tty_window_t s_win = {WIN_ROW, WIN_COL, WIN_W, WIN_H};
+static macjr_tty_window_t s_win; /* centered (main) */
 static char s_msg_buf[48];
 
 static char s_saved_ssid[NET_SSID_MAX + 1];
@@ -128,7 +128,10 @@ static void ap_item(int index, char *text, size_t len, void *ctx) {
     bar[i] = i < n ? '*' : '\xFA'; /* · */
   }
   bar[5] = '\0';
-  snprintf(text, len, "%-33.32s%s", name, bar);
+  /* the name in what the bar and the gap before the scroll bar leave */
+  int name_w = s_list.width - 1 - BAR_W - 1;
+  int cut = name_w - 1 < NET_SSID_MAX ? name_w - 1 : NET_SSID_MAX;
+  snprintf(text, len, "%-*.*s%s", name_w, cut > 0 ? cut : 0, name, bar);
 }
 
 /* In place of an empty list: why it is empty. */
@@ -346,7 +349,8 @@ static bool on_key(uint8_t key) {
 int main(int argc, char *argv[], macjr_tty_t *tty) {
   s_tty = tty;
   s_screen = SCREEN_LIST;
-  macjr_tty_list_init(&s_list, ROW_LIST, 1, COLS, LIST_ROWS, ap_item, NULL);
+  macjr_tty_list_init(&s_list, ROW_LIST, 1, macjr_tty_cols(s_tty), LIST_ROWS, ap_item, NULL);
+  macjr_tty_window_center(s_tty, &s_win, WIN_W, WIN_H);
   load_saved();
 
   s_kbd = open(KBD_DEV_PATH, O_RDONLY);

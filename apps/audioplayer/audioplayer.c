@@ -44,15 +44,20 @@ static void say(const char *s) {
 #define G_FULL  "\xDB" /* █ */
 #define G_SHADE "\xB0" /* ░ */
 
-/* " 1:23 ████████░░░░░░░░  3:45": elapsed, a bar, the length (seconds). */
+/* " 1:23 ████████░░░░░░░░  3:45": elapsed, a bar, the length (seconds).
+ * The bar takes the width the times leave, one column short of the edge. */
 static void progress(unsigned cur, unsigned total) {
-    enum { WIDTH = 26 };            /* 7 + 26 + 6 = 39 of the 40 columns */
-    char b[WIDTH * 2 + 64], *p = b;
+    enum { TIMES = 7 + 6 + 1, BAR_MAX = 200 }; /* " 1:23 ", " 3:45", the free last column */
+    char b[BAR_MAX + 64], *p = b;
+    unsigned width = macjr_tty_cols(s_tty) > TIMES + 1 ? macjr_tty_cols(s_tty) - TIMES : 1;
+    if (width > BAR_MAX) {
+        width = BAR_MAX;
+    }
     p += sprintf(p, "\r\x1b[0;97m %2u:%02u", cur / 60, cur % 60);
     if (total) {
-        unsigned fill = cur >= total ? WIDTH : cur * WIDTH / total;
+        unsigned fill = cur >= total ? width : cur * width / total;
         p += sprintf(p, " \x1b[0;96m");
-        for (unsigned i = 0; i < WIDTH; i++) {
+        for (unsigned i = 0; i < width; i++) {
             if (i == fill) {
                 p += sprintf(p, "\x1b[0;90m");
             }

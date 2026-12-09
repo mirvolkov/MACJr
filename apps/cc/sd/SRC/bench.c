@@ -424,10 +424,11 @@ int main(int argc, char *argv[], macjr_tty_t *tty)
         }
         flush();
     }
-    snprintf(line, sizeof(line), "\x1b[13;1H\x1b[97mtotal      \x1b[96m%6u ms  %s", total,
+    snprintf(line, sizeof(line), "\x1b[%d;1H\x1b[97mtotal      \x1b[96m%6u ms  %s", 3 + N_BENCH + 1, total,
              bad ? "\x1b[91mwrong results" : "\x1b[92mall correct");
     print(line);
-    print("\x1b[15;1H\x1b[90m any key: exit");
+    snprintf(line, sizeof(line), "\x1b[%d;1H\x1b[90m any key: exit", macjr_tty_rows(tty));
+    print(line);
     flush();
     sys_getkey();
     return bad;

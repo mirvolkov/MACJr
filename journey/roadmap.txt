@@ -1,5 +1,4 @@
 OS:
-- untie apps from 40x15 screen (size is param of tty)
 - KERNEL
   - signal dispatcher + app lifecycle
   - per-app stack definition

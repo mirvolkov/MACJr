@@ -5,7 +5,9 @@
  *
  *   int main(int argc, char *argv[], macjr_tty_t *tty);
  *
- * The screen is a 40x15 text console with ANSI escapes and CP866 glyphs.
+ * The screen is a text console with ANSI escapes and CP866 glyphs, of
+ * macjr_tty_cols() x macjr_tty_rows() cells (the board's panel: 40x15,
+ * others differ): lay the screen out from those, not from fixed numbers.
  * Write to it with macjr_tty_write() and show it with macjr_display_flush(),
  * or with printf() (stdio.h), which goes to the same screen and shows at
  * once. The screen is also the file /dev/tty and descriptors 0..2.
@@ -22,6 +24,17 @@ typedef struct macjr_tty macjr_tty_t;
 int macjr_tty_write(macjr_tty_t *tty, const void *buf, size_t len);
 void macjr_display_flush(macjr_tty_t *tty);
 void macjr_tty_header(macjr_tty_t *tty, const char *title); /* ════[title]════ on row 1 */
+
+/* the screen's size, in cells and in pixels */
+struct macjr_winsize {
+    unsigned short ws_row;
+    unsigned short ws_col;
+    unsigned short ws_xpixel;
+    unsigned short ws_ypixel;
+};
+struct macjr_winsize *macjr_tty_winsize(macjr_tty_t *tty);
+#define macjr_tty_cols(tty) ((int)macjr_tty_winsize(tty)->ws_col)
+#define macjr_tty_rows(tty) ((int)macjr_tty_winsize(tty)->ws_row)
 
 /* the system */
 int sys_getkey(void);         /* wait for a key, return its code (below) */

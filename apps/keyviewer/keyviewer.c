@@ -28,7 +28,11 @@
 
 #define GRID_ROW 3  /* screen row of keyboard row 1 */
 #define INFO_ROW 8  /* first line of the key's details */
-#define FOOT_ROW 15
+#define FOOT_ROW macjr_tty_rows(s_tty) /* the bottom row */
+#define KEY_STEP 5  /* columns per key: 4 and a gap */
+#define GRID_W   (8 * KEY_STEP - 1)
+/* The keyboard is centered across the width. */
+#define GRID_COL (1 + (macjr_tty_cols(s_tty) - GRID_W) / 2)
 
 #define C_KEY  "\x1b[0;97;44m" /* a key */
 #define C_LIT  "\x1b[0;30;103m" /* the key just pressed */
@@ -159,7 +163,7 @@ static void draw_layer(unsigned lit_a, unsigned lit_b, int alpha) {
         snprintf(label, sizeof(label), " %c", ch);
       else
         snprintf(label, sizeof(label), "%s", k->label);
-      snprintf(buf, sizeof(buf), "\x1b[%d;%dH%s%-4s" C_OFF, GRID_ROW + r, 1 + c * 5,
+      snprintf(buf, sizeof(buf), "\x1b[%d;%dH%s%-4s" C_OFF, GRID_ROW + r, GRID_COL + c * KEY_STEP,
                lit ? C_LIT : C_KEY, label);
       out(buf);
     }

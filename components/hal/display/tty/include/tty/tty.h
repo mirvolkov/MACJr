@@ -71,6 +71,18 @@ void macjr_tty_restore_screen(macjr_tty_t *tty, macjr_tty_screen_t *screen);
 macjr_vc_t *macjr_tty_vc(macjr_tty_t *tty);
 struct macjr_termios *macjr_tty_termios(macjr_tty_t *tty);
 struct macjr_winsize *macjr_tty_winsize(macjr_tty_t *tty);
+
+/* The tty's size in cells. Only the code that creates a tty picks its size
+ * (main.c, from the panel's pixels and the font); programs never assume
+ * one: ttys differ (the panel's, a remote session's), so a program lays its
+ * screen out from these -- rows anchored to the top or the bottom edge,
+ * widths and list heights taking what is left. */
+static inline int macjr_tty_cols(macjr_tty_t *tty) {
+  return macjr_tty_winsize(tty)->ws_col;
+}
+static inline int macjr_tty_rows(macjr_tty_t *tty) {
+  return macjr_tty_winsize(tty)->ws_row;
+}
 /* The display the tty draws on. Only for apps agreed to draw graphics
  * (the PNG viewer); console apps stay with the tty. */
 macjr_hal_display_t *macjr_tty_display(macjr_tty_t *tty);

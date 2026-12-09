@@ -57,8 +57,8 @@
 #define ROW_CH     5 /* CLK0; CLK1, CLK2 below */
 #define ROW_INPUT  9
 #define ROW_MSG    10
-#define ROW_RANGE  13
-#define ROW_HINT   14 /* two rows */
+#define ROW_HINT   (macjr_tty_rows(s_tty) - 1) /* the two bottom rows */
+#define ROW_RANGE  (ROW_HINT - 1)
 
 static const char *TAG = "si5351";
 

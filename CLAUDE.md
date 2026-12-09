@@ -3,7 +3,7 @@ Final goal is to make educational unix-like OS with terminal output mode, set of
 Work goes step by step, initial step is full hardware support
 Each iteration should be documented (by user request): add the step to journey/roadmap.txt (single compact roadmap file) and, when asked, a brief narrative story as journey/NN-<topic>.md
 
-With 320x240 screen size and 8x16 glyph size available text mode is 40x15 symbols. Keep this in mind and always fit under this size
+With 320x240 screen size and 8x16 glyph size the board's text mode is 40x15 symbols: design screens to look right at that size, but never hardcode it. Only main.c (where ttys are created) knows the size; apps and firmware screens read it from their tty (macjr_tty_cols()/macjr_tty_rows()) and lay out by placement only (rows anchored to the top/bottom edge, paddings, lists and widths taking what is left), since other ttys (e.g. an ssh session) may differ
 
 Apps are console apps: they draw only through the tty (text, ANSI escapes, CP866 glyphs incl. box drawing), never on the display HAL directly. Graphics on the HAL only in specially agreed cases (so far: the image viewer, apps/imageviewer, launched from the navigator on an image file).
 

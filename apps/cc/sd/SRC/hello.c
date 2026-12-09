@@ -23,7 +23,9 @@ int main(int argc, char *argv[], macjr_tty_t *tty)
     }
     snprintf(buf, sizeof(buf), "\r\n\x1b[90mup for %u ms", sys_millis());
     print(tty, buf);
-    print(tty, "\x1b[15;1H\x1b[90m any key: exit");
+    /* the hint on the bottom row, whatever the screen's size */
+    snprintf(buf, sizeof(buf), "\x1b[%d;1H\x1b[90m any key: exit", macjr_tty_rows(tty));
+    print(tty, buf);
     macjr_display_flush(tty);
     sys_getkey();
     return 0;

@@ -1,6 +1,7 @@
 /*
  * MIXER.ELF -- speaker volume control in the style of alsamixer. One vertical
- * bar per channel of the speaker HAL: Master, and after it PCM (WAV files
+ * bar per channel of the speaker HAL, the channels sharing the width and
+ * the bars as tall as the screen allows: Master, and after it PCM (WAV files
  * and other programs' sound) and Beep (key clicks). Every key press beeps,
  * so Master and Beep can be judged by ear as they change. Each change is
  * heard at once and saved in the db for the next boot. A bar is green up
@@ -45,16 +46,11 @@
 #define LOUD      70 /* % above which the bar turns white */
 #define HOT       90 /* ... and red */
 
-#define COL_W      13 /* screen columns per channel */
 #define BOX_W      4  /* ┌──┐ */
 #define ROW_INFO   2
 #define ROW_VALUE  3
 #define ROW_TOP    4
-#define BAR_ROWS   7  /* two steps per row with ▄: 14 levels */
-#define ROW_BOTTOM (ROW_TOP + BAR_ROWS + 1)
-#define ROW_MUTE   (ROW_BOTTOM + 1)
-#define ROW_LABEL  (ROW_MUTE + 1)
-#define ROW_HINT   15
+#define ITEM_W     12 /* "Item: Master", ending one short of the right edge */
 
 /* CP866 */
 #define G_TL    "\xDA" /* ┌ */
@@ -70,6 +66,26 @@ static const char *TAG = "mixer";
 
 static macjr_tty_t *s_tty;
 static int s_sel; /* selected channel */
+
+/* Layout, from the tty's size (layout()). The channels share the width;
+ * the bars take the rows between the value line and the three lines at
+ * the bottom (mute, label, hint), two steps per row with ▄. */
+static int s_col_w;    /* screen columns per channel */
+static int s_bar_rows;
+static int s_row_bottom, s_row_mute, s_row_label, s_row_hint;
+
+static void layout(void) {
+  int cols = macjr_tty_cols(s_tty), rows = macjr_tty_rows(s_tty);
+  s_col_w = cols / SPEAKER_CH_COUNT;
+  s_row_hint = rows;
+  s_row_label = s_row_hint - 1;
+  s_row_mute = s_row_label - 1;
+  s_row_bottom = s_row_mute - 1;
+  s_bar_rows = s_row_bottom - ROW_TOP - 1;
+  if (s_bar_rows < 1) {
+    s_bar_rows = 1;
+  }
+}
 
 static void out(const char *s) {
   macjr_tty_write(s_tty, s, strlen(s));
@@ -99,8 +115,8 @@ static const char *level_color(int vol) {
 }
 
 static void draw_channel(int ch) {
-  int c0 = 1 + ch * COL_W;
-  int box = c0 + (COL_W - BOX_W) / 2;
+  int c0 = 1 + ch * s_col_w;
+  int box = c0 + (s_col_w - BOX_W) / 2;
   int vol = speaker_volume(ch);
   bool muted = speaker_muted(ch);
   const char *frame = ch == s_sel ? "\x1b[0;93m" : "\x1b[0;37m";
@@ -111,29 +127,29 @@ static void draw_channel(int ch) {
   centered(ROW_VALUE, box, BOX_W, fill, num);
 
   at(ROW_TOP, box, "%s" G_TL G_H G_H G_TR, frame);
-  int halves = (vol * BAR_ROWS * 2 + SPEAKER_VOLUME_MAX / 2) / SPEAKER_VOLUME_MAX;
-  for (int k = 0; k < BAR_ROWS; k++) { /* k = 0 is the bottom row */
+  int halves = (vol * s_bar_rows * 2 + SPEAKER_VOLUME_MAX / 2) / SPEAKER_VOLUME_MAX;
+  for (int k = 0; k < s_bar_rows; k++) { /* k = 0 is the bottom row */
     const char *cell = halves >= 2 * (k + 1) ? G_FULL G_FULL : halves == 2 * k + 1 ? G_LOWER G_LOWER : "  ";
-    at(ROW_BOTTOM - 1 - k, box, "%s" G_V "%s%s%s" G_V, frame, fill, cell, frame);
+    at(s_row_bottom - 1 - k, box, "%s" G_V "%s%s%s" G_V, frame, fill, cell, frame);
   }
-  at(ROW_BOTTOM, box, "%s" G_BL G_H G_H G_BR, frame);
+  at(s_row_bottom, box, "%s" G_BL G_H G_H G_BR, frame);
 
-  at(ROW_MUTE, box + 1, "%s\x1b[0m", muted ? "\x1b[97;41mMM" : "\x1b[30;42mOO");
+  at(s_row_mute, box + 1, "%s\x1b[0m", muted ? "\x1b[97;41mMM" : "\x1b[30;42mOO");
 
   char label[16];
   snprintf(label, sizeof(label), " %s ", speaker_channel_name(ch));
-  centered(ROW_LABEL, c0, COL_W, ch == s_sel ? "\x1b[0;97;41m" : "\x1b[0;37m", label);
+  centered(s_row_label, c0, s_col_w, ch == s_sel ? "\x1b[0;97;41m" : "\x1b[0;37m", label);
 }
 
 static void draw(void) {
   out("\x1b[0m\x1b[2J");
   macjr_tty_header(s_tty, "Mixer");
   at(ROW_INFO, 1, "\x1b[0;37m Card: \x1b[97mMAX98357A");
-  at(ROW_INFO, 28, "\x1b[0;37mItem: \x1b[97m%s", speaker_channel_name(s_sel));
+  at(ROW_INFO, macjr_tty_cols(s_tty) - ITEM_W, "\x1b[0;37mItem: \x1b[97m%s", speaker_channel_name(s_sel));
   for (int ch = 0; ch < SPEAKER_CH_COUNT; ch++) {
     draw_channel(ch);
   }
-  at(ROW_HINT, 1, "\x1b[0;90m <\x98\x83 \x98\x83> item  \x8F>x x>\x8F vol  /-/ mute\x1b[0m");
+  at(s_row_hint, 1, "\x1b[0;90m <\x98\x83 \x98\x83> item  \x8F>x x>\x8F vol  /-/ mute\x1b[0m");
   macjr_display_flush(s_tty);
 }
 
@@ -156,6 +172,7 @@ int main(int argc, char *argv[], macjr_tty_t *tty) {
   (void)argv;
   s_tty = tty;
   s_sel = SPEAKER_CH_MASTER;
+  layout();
 
   for (;;) {
     draw();

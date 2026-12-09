@@ -315,6 +315,13 @@ class Sim:
     def fw_macjr_display_flush(self, w):
         sys.stdout.flush()
 
+    def fw_macjr_tty_winsize(self, w):
+        """The board's 40x15 tty (320x240 px), a struct macjr_winsize on the heap."""
+        if not hasattr(self, "winsize"):
+            self.winsize = self.fw_malloc([8])
+            struct.pack_into("<4H", self.mem, self.winsize, 15, 40, 320, 240)
+        return self.winsize
+
     def fw_sys_getkey(self, w):
         return 27
 

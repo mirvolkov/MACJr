@@ -112,16 +112,17 @@ static const char *TAG = "boot";
 /* the SD card as a USB drive for the host (apps/usb_flashdrive) */
 #define USB_DRIVE_PATH EXEC_BIN_DIR "/usb_flashdrive.elf"
 
-#define COLS       40
+/* The panel fills the tty, whatever its size (layout(), from the tty
+ * boot_select() is given): the top edge on the first row, the bottom edge
+ * on the last, the list between them. */
+#define COLS_MAX   160 /* the widest tty drawn: buffers of a row */
+#define TEXT_MAX   64  /* a line of text in a window (cut to the window) */
 #define ROW_TOP    1 /* the top edge, with the header fields */
 #define ROW_LIST   2
-#define LIST_ROWS  13
-#define ROW_BOTTOM (ROW_LIST + LIST_ROWS)
 #define COL_LIST   2 /* after the left frame */
 
 /* Columns of an item, a space apart: name, extension, size; then the
- * scroll bar. */
-#define NAME_W    26
+ * scroll bar. The name takes what the others leave. */
 #define EXT_W     3
 #define SIZE_W    7
 #define SSID_SHOW 12 /* network name in the header, at most */
@@ -189,6 +190,25 @@ static char s_cwd[PATH_LEN];
 static macjr_tty_list_t s_list;
 static const boot_builtin_t *s_builtins;
 static int s_n_builtins;
+
+static int s_cols;       /* the tty's width, at most COLS_MAX */
+static int s_list_rows;  /* list rows between the edges */
+static int s_row_bottom; /* the bottom edge: the last row */
+static int s_name_w;     /* the name column */
+
+static void layout(macjr_tty_t *tty) {
+  s_cols = macjr_tty_cols(tty) > COLS_MAX ? COLS_MAX : macjr_tty_cols(tty);
+  s_row_bottom = macjr_tty_rows(tty);
+  s_list_rows = s_row_bottom - ROW_LIST;
+  if (s_list_rows < 1) {
+    s_list_rows = 1;
+  }
+  /* the frame, the scroll bar, the spaces and the other columns */
+  s_name_w = s_cols - 2 - 1 - EXT_W - 1 - SIZE_W;
+  if (s_name_w < 4) {
+    s_name_w = 4;
+  }
+}
 
 static void out(macjr_tty_t *tty, const char *s) {
   macjr_tty_write(tty, s, strlen(s));
@@ -494,7 +514,7 @@ static void fit(char *dst, const char *src, size_t src_len, int width) {
 
 static void item_text(int index, char *text, size_t len, void *ctx) {
   const entry_t *e = &s_ents[index];
-  char name[NAME_W + 1], ext[EXT_W + 1] = "", size[SIZE_W + 8] = "";
+  char name[COLS_MAX + 1], ext[EXT_W + 1] = "", size[SIZE_W + 8] = "";
 
   const char *dot_ext =
       e->kind == KIND_UP || e->kind == KIND_BUILTIN || e->kind == KIND_DEVDIR || e->kind == KIND_BINDIR ||
@@ -502,7 +522,7 @@ static void item_text(int index, char *text, size_t len, void *ctx) {
           ? ""
           : ext_of(e->name);
   size_t base_len = *dot_ext ? (size_t)(dot_ext - 1 - e->name) : strlen(e->name);
-  fit(name, e->name, base_len, NAME_W);
+  fit(name, e->name, base_len, s_name_w);
   snprintf(ext, sizeof(ext), "%s", dot_ext); /* cut to 3 */
 
   if (e->kind == KIND_BUILTIN) {
@@ -511,23 +531,23 @@ static void item_text(int index, char *text, size_t len, void *ctx) {
              e->kind != KIND_DEVICE) {
     format_size(e->size, size, sizeof(size));
   }
-  snprintf(text, len, "%s%-*s %-*s %*s", s_kind_fg[e->kind], NAME_W, name, EXT_W, ext, SIZE_W, size);
+  snprintf(text, len, "%s%-*s %-*s %*s", s_kind_fg[e->kind], s_name_w, name, EXT_W, ext, SIZE_W, size);
 }
 
 /* A frame row: corners `l` and `r`, ═ between. */
 static void frame_row(char *buf, char l, char r) {
-  memset(buf, G_H, COLS);
+  memset(buf, G_H, s_cols);
   buf[0] = l;
-  buf[COLS - 1] = r;
-  buf[COLS] = '\0';
+  buf[s_cols - 1] = r;
+  buf[s_cols] = '\0';
 }
 
 /* The top edge: ╔═[network]═══[path]═══[hh:mm]═╗. mark[i] is set for the
  * cells inside the brackets, drawn in COLOR_FIELD. (The USB host's state
  * is the system's corner badge over the bottom edge, tty.h.) */
 typedef struct {
-  char text[COLS + 1];
-  char mark[COLS];
+  char text[COLS_MAX + 1];
+  char mark[COLS_MAX];
 } header_t;
 
 static void put_field(header_t *h, int col, const char *s, int len) {
@@ -541,9 +561,9 @@ static void put_field(header_t *h, int col, const char *s, int len) {
  * the clock is set, "[path]" centered between them (moved aside or cut
  * from the left to keep clear). */
 static void header_build(header_t *h) {
+  memset(h, 0, sizeof(*h)); /* all of it: headers are compared whole */
   frame_row(h->text, G_TL, G_TR);
-  memset(h->mark, 0, sizeof(h->mark));
-  int lo = 2, hi = COLS - 2; /* fields go in [lo, hi), ═ around them */
+  int lo = 2, hi = s_cols - 2; /* fields go in [lo, hi), ═ around them */
 
   char ssid[NET_SSID_MAX + 1];
   if (net_wifi_status(ssid, NULL)) {
@@ -573,14 +593,14 @@ static void header_build(header_t *h) {
   const char *path = shown_path();
   int len = (int)strlen(path);
   int room = hi - lo - 2;
-  char shown[COLS + 1];
+  char shown[COLS_MAX + 1];
   if (len > room) {
     len = room;
     snprintf(shown, sizeof(shown), "..%s", path + strlen(path) - (len - 2));
   } else {
     snprintf(shown, sizeof(shown), "%s", path);
   }
-  int col = (COLS - (len + 2)) / 2;
+  int col = (s_cols - (len + 2)) / 2;
   if (col < lo) {
     col = lo;
   } else if (col + len + 2 > hi) {
@@ -590,10 +610,10 @@ static void header_build(header_t *h) {
 }
 
 static void draw_header(macjr_tty_t *tty, const header_t *h) {
-  char buf[COLS * 16];
+  char buf[COLS_MAX + 160]; /* the cells, and a color change around each field */
   int n = snprintf(buf, sizeof(buf), "\x1b[%d;1H", ROW_TOP);
   int cur = -1;
-  for (int i = 0; i < COLS; i++) {
+  for (int i = 0; i < s_cols; i++) {
     if (h->mark[i] != cur) {
       cur = h->mark[i];
       n += snprintf(buf + n, sizeof(buf) - n, "%s", cur ? COLOR_FIELD : COLOR_FRAME);
@@ -606,13 +626,13 @@ static void draw_header(macjr_tty_t *tty, const header_t *h) {
 
 /* ╚══…══╝ */
 static void draw_bottom(macjr_tty_t *tty) {
-  char row[COLS + 1];
+  char row[COLS_MAX + 1];
   frame_row(row, G_BL, G_BR);
-  at(tty, ROW_BOTTOM, 1, COLOR_FRAME "%s\x1b[0m", row);
+  at(tty, s_row_bottom, 1, COLOR_FRAME "%s\x1b[0m", row);
 }
 
 static void draw_frame(macjr_tty_t *tty) {
-  for (int r = ROW_LIST; r < ROW_BOTTOM; r++) {
+  for (int r = ROW_LIST; r < s_row_bottom; r++) {
     at(tty, r, 1, COLOR_FRAME G_V);
   }
   draw_bottom(tty);
@@ -687,8 +707,8 @@ static bool open_selected(char *path, size_t path_len, const boot_builtin_t **bu
 
 /* ---- file operations (F + В↑) ---------------------------------------- */
 
-#define MENU_W    32
-#define MSG_W     34
+#define MENU_W    (s_cols < 34 ? s_cols - 2 : 32) /* a cell of the panel each side, at least */
+#define MSG_W     (s_cols < 36 ? s_cols - 2 : 34)
 #define COPY_BUF  4096
 #define SHOW_STEP (64 * 1024) /* progress redrawn every 64 KB */
 
@@ -762,7 +782,7 @@ static int modal_key(macjr_tty_t *tty, int fd, modal_draw_t fn, const void *ctx)
 typedef struct {
   const char *title;
   const char *fg[3];
-  char line[3][COLS];
+  char line[3][TEXT_MAX];
 } msg_t;
 
 static void msg_draw(macjr_tty_t *tty, const void *ctx) {
@@ -778,9 +798,9 @@ static void msg_draw(macjr_tty_t *tty, const void *ctx) {
 /* Show an error until a key is pressed. */
 static void error_box(macjr_tty_t *tty, int fd, const char *what, const char *name, const char *why) {
   msg_t m = {.title = what, .fg = {"97", "93", "90"}};
-  snprintf(m.line[0], COLS, "%s", name);
-  snprintf(m.line[1], COLS, "%s", why);
-  snprintf(m.line[2], COLS, "Press any key");
+  snprintf(m.line[0], TEXT_MAX, "%s", name);
+  snprintf(m.line[1], TEXT_MAX, "%s", why);
+  snprintf(m.line[2], TEXT_MAX, "Press any key");
   modal_show(tty, msg_draw, &m, false);
   modal_key(tty, fd, msg_draw, &m);
 }
@@ -792,16 +812,16 @@ typedef struct {
   const char *verb; /* "Copying", "Deleting" */
   bool stopped;
   int err;          /* errno of the failure, 0 if none */
-  char failed[COLS]; /* the name it failed on */
+  char failed[TEXT_MAX]; /* the name it failed on */
 } job_t;
 
 static void job_show(job_t *j, const char *name, uint64_t done) {
   msg_t m = {.title = j->verb, .fg = {"97", "93", "90"}};
-  snprintf(m.line[0], COLS, "%s", name);
+  snprintf(m.line[0], TEXT_MAX, "%s", name);
   if (done) {
-    format_size(done > UINT32_MAX ? UINT32_MAX : (uint32_t)done, m.line[1], COLS);
+    format_size(done > UINT32_MAX ? UINT32_MAX : (uint32_t)done, m.line[1], TEXT_MAX);
   }
-  snprintf(m.line[2], COLS, "Cx stops");
+  snprintf(m.line[2], TEXT_MAX, "Cx stops");
   msg_draw(j->tty, &m);
   macjr_display_flush(j->tty);
 }
@@ -992,9 +1012,9 @@ static bool free_name(const char *dir, const char *base) {
 static void do_delete(macjr_tty_t *tty, int fd, const entry_t *e) {
   bool dir = e->kind == KIND_DIR;
   msg_t m = {.title = "Delete", .fg = {"97", dir ? "93" : "90", "90"}};
-  snprintf(m.line[0], COLS, "%s", e->name);
-  snprintf(m.line[1], COLS, "%s", dir ? "and everything in it" : "");
-  snprintf(m.line[2], COLS, "8 delete    Cx cancel");
+  snprintf(m.line[0], TEXT_MAX, "%s", e->name);
+  snprintf(m.line[1], TEXT_MAX, "%s", dir ? "and everything in it" : "");
+  snprintf(m.line[2], TEXT_MAX, "8 delete    Cx cancel");
   modal_show(tty, msg_draw, &m, true);
   for (;;) {
     int key = modal_key(tty, fd, msg_draw, &m);
@@ -1068,10 +1088,10 @@ static void do_paste(macjr_tty_t *tty, int fd, const char *dir, char *made, size
 
 /* The menu: the selected entry's name and the operations it allows. */
 typedef struct {
-  char title[COLS];
+  char title[TEXT_MAX];
   int n;
   op_t op[4];
-  char text[4][COLS];
+  char text[4][TEXT_MAX];
 } menu_t;
 
 static void menu_draw(macjr_tty_t *tty, const void *ctx) {
@@ -1086,7 +1106,7 @@ static void menu_draw(macjr_tty_t *tty, const void *ctx) {
 
 static void menu_add(menu_t *m, op_t op, const char *fmt, const char *arg) {
   m->op[m->n] = op;
-  snprintf(m->text[m->n], COLS, fmt, arg);
+  snprintf(m->text[m->n], TEXT_MAX, fmt, arg);
   m->n++;
 }
 
@@ -1169,10 +1189,11 @@ void boot_select(macjr_tty_t *tty, const boot_builtin_t *builtins, int n_builtin
                  const boot_builtin_t **builtin) {
   s_builtins = builtins;
   s_n_builtins = n_builtins;
+  layout(tty);
   char keep[PATH_LEN] = "";
   if (!s_cwd[0]) {
     /* first call since boot: back where the navigator was */
-    macjr_tty_list_init(&s_list, ROW_LIST, COL_LIST, COLS - 1, LIST_ROWS, item_text, NULL);
+    macjr_tty_list_init(&s_list, ROW_LIST, COL_LIST, s_cols - 1, s_list_rows, item_text, NULL);
     restore_dir(keep, sizeof(keep));
   } else if (s_list.sel >= 0 && s_list.sel < s_count) {
     /* The card may have changed while the program ran: read it again and

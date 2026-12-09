@@ -53,7 +53,9 @@
 #define POLL_MS   20 /* select() timeout: how often IR is checked */
 #define ROW_FIRST 3
 #define ROW_SAVED 10
-#define ROW_HINT  15
+#define ROW_HINT  macjr_tty_rows(s_tty) /* the bottom row */
+#define WIN_W     24
+#define WIN_H     4
 #define RAW_MAX   128
 #define NUM_MAX   999
 #define VALUE_MAX (RAW_MAX * 11 + 32) /* "RAW n" and up to 10 digits per duration */
@@ -72,7 +74,7 @@ static code_t s_saving; /* what the number window saves */
 static bool s_window;   /* the number window is open */
 static char s_num[4];   /* digits typed in it */
 static char s_status[48]; /* the "Saved" row, with its colors */
-static const macjr_tty_window_t s_win = {6, 9, 24, 4};
+static macjr_tty_window_t s_win; /* centered (main) */
 
 static void out(const char *s) {
   macjr_tty_write(s_tty, s, strlen(s));
@@ -266,6 +268,7 @@ static bool on_key(uint8_t key) {
 
 int main(int argc, char *argv[], macjr_tty_t *tty) {
   s_tty = tty;
+  macjr_tty_window_center(tty, &s_win, WIN_W, WIN_H);
   s_status[0] = '\0';
   s_window = false;
   s_have_last = false;

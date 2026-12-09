@@ -30,24 +30,24 @@
 #include "tty/list.h"
 #include "tty/window.h"
 
-#define COLS      40
+/* Rows from the tty's size: the table from row 3 down to the hint on
+ * the bottom row. */
 #define ROW_TITLE 2
 #define ROW_LIST  3
-#define LIST_ROWS 12
-#define ROW_HINT  15
+#define ROW_HINT  macjr_tty_rows(s_tty)
+#define LIST_ROWS (ROW_HINT - ROW_LIST)
 #define POLL_MS   500
 
-/* Column widths, a │ between them; the message takes the rest of the 39
- * cells left of the scroll bar */
-#define W_LEVEL 1
+/* Column widths, a │ between them; the message takes the rest, up to the
+ * scroll bar (the list cuts it there) */
 #define W_APP   8
 #define W_TAG   8
-#define W_MSG   (COLS - 1 - W_LEVEL - W_APP - W_TAG - 3)
 
 #define SEP "\x1b[90m\xB3" /* │ in grey */
 
-#define DETAIL_W    38
-#define DETAIL_H    13
+/* The record window: a cell short of every edge */
+#define DETAIL_W    (macjr_tty_cols(s_tty) - 2)
+#define DETAIL_H    (macjr_tty_rows(s_tty) - 2)
 #define DETAIL_TEXT (DETAIL_W - 4) /* inside the frame, a space each side */
 
 static macjr_tty_t *s_tty;
@@ -93,7 +93,7 @@ static void printable(char *dst, const char *src, size_t len) {
 static void row_item(int index, char *text, size_t len, void *ctx) {
   (void)ctx;
   const log_rec_t *r = rec_at(index);
-  char app[LOG_NAME_MAX], tag[LOG_NAME_MAX], body[W_MSG + 1];
+  char app[LOG_NAME_MAX], tag[LOG_NAME_MAX], body[LOG_BODY_MAX];
   printable(app, r->app, sizeof(app));
   printable(tag, r->tag, sizeof(tag));
   printable(body, r->body, sizeof(body));
@@ -152,7 +152,7 @@ static uint8_t next_key(int kbd) {
 /* The whole record in a window over the table, until a key. */
 static void show_detail(const log_rec_t *r, int kbd) {
   macjr_tty_window_t win;
-  char line[64], app[LOG_NAME_MAX], tag[LOG_NAME_MAX], body[LOG_BODY_MAX];
+  char line[LOG_BODY_MAX], app[LOG_NAME_MAX], tag[LOG_NAME_MAX], body[LOG_BODY_MAX];
   macjr_tty_window_center(s_tty, &win, DETAIL_W, DETAIL_H);
   macjr_tty_window_draw(s_tty, &win, level_name(r->level));
   printable(app, r->app, sizeof(app));
@@ -210,7 +210,7 @@ int main(int argc, char *argv[], macjr_tty_t *tty) {
     return 1;
   }
 
-  macjr_tty_list_init(&s_list, ROW_LIST, 1, COLS, LIST_ROWS, row_item, NULL);
+  macjr_tty_list_init(&s_list, ROW_LIST, 1, macjr_tty_cols(tty), LIST_ROWS, row_item, NULL);
   take_new(fd);
   macjr_tty_list_set_count(&s_list, s_count);
   macjr_tty_list_move(&s_list, s_count); /* the newest */

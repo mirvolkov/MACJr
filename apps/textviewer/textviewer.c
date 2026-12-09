@@ -6,10 +6,14 @@
  *
  *   ═════════════[README.TXT]══════════════
  *   Long lines are wrapped at word        ▲
- *   bounds to the window, 39 columns;     ■
- *   the scroll bar on the right shows     ▒
- *   where the window is in the file.      ▼
+ *   bounds to the window, the width       ■
+ *   of the tty less the scroll bar on     ▒
+ *   the right, which shows where the      ▼
+ *   window is in the file.
  *    Line 1/356 0%        -+ page  Cx exit
+ *
+ * The window takes the tty's rows between the header and the status line
+ * on the bottom row.
  *
  * Keys: П→x / x→П a row up / down, − / + a page, ←ШГ / ШГ→ the start /
  * the end of the file, Cx exits. From a USB keyboard: arrows, Home, End,
@@ -49,12 +53,12 @@
 #define KEY_RIGHT 155 /* ШГ→, End */
 #endif
 
-#define TEXT_W     39 /* the last column is the scroll bar */
 #define TOP_ROW    2
-#define VIEW_H     13 /* rows 2-14 */
-#define STATUS_ROW 15
 #define TAB        4
-#define TITLE_MAX  30
+#define ROW_MAX    200 /* the widest window row, in cells */
+#define TITLE_MAX  60
+#define HINT_LONG  "-+ page  Cx exit"
+#define HINT_SHORT "Cx exit"
 
 #define WIN        (16 * 1024)       /* the part of the file in memory */
 #define BACK_MAX   4096              /* how far back a line start is looked for */
@@ -84,6 +88,11 @@ static long s_max_top;        /* ... with the last row of the file at the bottom
 static int s_line;            /* the line s_top is on, from 1; 0 if not known */
 static int s_lines;           /* lines in the file; 0 if not counted */
 static int s_max_back;        /* lines begun between s_max_top and the last row */
+
+/* The layout, from the tty's size (layout()) */
+static int s_text_w;          /* the window's width: the last column is the scroll bar */
+static int s_view_h;          /* its rows, from TOP_ROW down to the status line */
+static int s_status_row;      /* the bottom row */
 
 static void out(const char *s)
 {
@@ -275,7 +284,7 @@ static long row_end(long start, long *next)
             return i;
         }
         w = g == '\t' ? TAB - col % TAB : 1;
-        if (col + w > TEXT_W) {
+        if (col + w > s_text_w) {
             if (g == ' ') {
                 *next = i + n;
                 return i;
@@ -388,7 +397,7 @@ static void find_end(void)
     int y;
     s_max_top = s_size > s_start ? prev_row(s_size) : s_start;
     s_max_back = 0;
-    for (y = 1; y < VIEW_H && s_max_top > s_start; y++) {
+    for (y = 1; y < s_view_h && s_max_top > s_start; y++) {
         if (starts_line(s_max_top))
             s_max_back++;
         s_max_top = prev_row(s_max_top);
@@ -409,7 +418,7 @@ static int scale(long a, long b, int k, int round)
     return (int)((a * k + (round ? b / 2 : 0)) / b);
 }
 
-/* The row at `start` into buf, as glyphs padded to TEXT_W cells, or a
+/* The row at `start` into buf, as glyphs padded to s_text_w cells, or a
  * blank row if start < 0; its length, and in *next where the next row
  * starts. */
 static int put_row(char *buf, long start, long *next)
@@ -424,14 +433,14 @@ static int put_row(char *buf, long start, long *next)
                 do {
                     buf[n++] = ' ';
                     col++;
-                } while (col % TAB && col < TEXT_W);
+                } while (col % TAB && col < s_text_w);
             } else {
                 buf[n++] = (char)g;
                 col++;
             }
         }
     }
-    while (col < TEXT_W) {
+    while (col < s_text_w) {
         buf[n++] = ' ';
         col++;
     }
@@ -442,14 +451,14 @@ static int put_row(char *buf, long start, long *next)
 static void bar_cell(int y)
 {
     char cell[2];
-    int track = VIEW_H - 2, thumb;
+    int track = s_view_h - 2, thumb;
     cell[1] = 0;
     if (s_max_top <= s_start) {
         out("\x1b[0m ");
         return;
     }
     thumb = 1 + scale(s_top - s_start, s_max_top - s_start, track - 1, 1);
-    if (y == 0 || y == VIEW_H - 1) {
+    if (y == 0 || y == s_view_h - 1) {
         cell[0] = (char)(y == 0 ? BAR_UP : BAR_DOWN);
         out(COLOR_BAR_CELL);
     } else if (y == thumb) {
@@ -465,7 +474,7 @@ static void bar_cell(int y)
 static void draw_status(void)
 {
     char buf[64], left[40];
-    int pct, len;
+    int pct, len, hint, cols = macjr_tty_cols(s_tty);
     pct = s_max_top > s_start ? scale(s_top - s_start, s_max_top - s_start, 100, 0) : 100;
     if (s_line && s_lines)
         snprintf(left, sizeof(left), " Line %d/%d %d%%", s_line, s_lines, pct);
@@ -473,28 +482,33 @@ static void draw_status(void)
         snprintf(left, sizeof(left), " Line %d %d%%", s_line, pct);
     else
         snprintf(left, sizeof(left), " %d%%", pct);
-    snprintf(buf, sizeof(buf), "\x1b[%d;1H\x1b[0;90m", STATUS_ROW);
+    snprintf(buf, sizeof(buf), "\x1b[%d;1H\x1b[0;90m", s_status_row);
     out(buf);
     out(left);
     out("\x1b[K");
-    /* 39 cells at most: the last cell of the screen would scroll it */
+    /* the hint at the right, ending two cells short of the edge (the last
+     * cell of the screen would scroll it), if it fits after the position */
     len = strlen(left);
-    if (len <= 21)
-        snprintf(buf, sizeof(buf), "\x1b[%d;23H-+ page  Cx exit", STATUS_ROW);
-    else if (len <= 30)
-        snprintf(buf, sizeof(buf), "\x1b[%d;32HCx exit", STATUS_ROW);
-    else
-        buf[0] = 0;
+    hint = cols - (int)strlen(HINT_LONG) - 1;
+    if (len + 1 < hint) {
+        snprintf(buf, sizeof(buf), "\x1b[%d;%dH" HINT_LONG, s_status_row, hint);
+    } else {
+        hint = cols - (int)strlen(HINT_SHORT) - 1;
+        if (len + 1 < hint)
+            snprintf(buf, sizeof(buf), "\x1b[%d;%dH" HINT_SHORT, s_status_row, hint);
+        else
+            buf[0] = 0;
+    }
     out(buf);
     out("\x1b[0m");
 }
 
 static void draw(void)
 {
-    char buf[64];
+    char buf[ROW_MAX + 16];
     int y, n, more = 1;
     long r = s_top, next = s_size;
-    for (y = 0; y < VIEW_H; y++) {
+    for (y = 0; y < s_view_h; y++) {
         snprintf(buf, sizeof(buf), "\x1b[%d;1H" COLOR_TEXT, TOP_ROW + y);
         out(buf);
         n = put_row(buf, more ? r : -1, &next);
@@ -512,6 +526,7 @@ static void draw(void)
 /* A message instead of the text, until a key. */
 static int fail(const char *title, const char *msg, const char *detail)
 {
+    char buf[48];
     out("\x1b[0m\x1b[2J\x1b[?25l");
     macjr_tty_header(s_tty, title);
     out("\x1b[3;2H\x1b[93m");
@@ -520,7 +535,8 @@ static int fail(const char *title, const char *msg, const char *detail)
         out("\x1b[4;2H\x1b[97m");
         out(detail);
     }
-    out("\x1b[15;1H\x1b[0;90m any key: exit\x1b[0m");
+    snprintf(buf, sizeof(buf), "\x1b[%d;1H\x1b[0;90m any key: exit\x1b[0m", macjr_tty_rows(s_tty));
+    out(buf);
     macjr_display_flush(s_tty);
     sys_getkey();
     return 1;
@@ -535,6 +551,20 @@ static void finish(void)
 
 /* ---- main ------------------------------------------------------------ */
 
+/* The window from the tty's size. */
+static void layout(void)
+{
+    s_text_w = macjr_tty_cols(s_tty) - 1;
+    if (s_text_w > ROW_MAX)
+        s_text_w = ROW_MAX;
+    if (s_text_w < 1)
+        s_text_w = 1;
+    s_status_row = macjr_tty_rows(s_tty);
+    s_view_h = s_status_row - TOP_ROW;
+    if (s_view_h < 3) /* the scroll bar's arrows and a cell of track */
+        s_view_h = 3;
+}
+
 int main(int argc, char *argv[], macjr_tty_t *tty)
 {
     char title[TITLE_MAX + 1];
@@ -543,12 +573,18 @@ int main(int argc, char *argv[], macjr_tty_t *tty)
     long top;
 
     s_tty = tty;
+    layout();
     if (argc < 2)
         return fail("Text viewer", "No file given.", "Open a text file in the navigator.");
     name = strrchr(argv[1], '/');
     name = name ? name + 1 : argv[1];
-    strncpy(title, name, TITLE_MAX);
-    title[TITLE_MAX] = 0;
+    n = macjr_tty_cols(tty) - 10; /* the header keeps some bars */
+    if (n > TITLE_MAX)
+        n = TITLE_MAX;
+    if (n < 1)
+        n = 1;
+    strncpy(title, name, n);
+    title[n] = 0;
     s_fd = open(argv[1], O_RDONLY);
     s_size = s_fd < 0 ? -1 : lseek(s_fd, 0, SEEK_END);
     if (s_size < 0) {
@@ -589,13 +625,13 @@ int main(int argc, char *argv[], macjr_tty_t *tty)
             break;
         case KEY_MINUS:
         case 'b':
-            for (n = 0; n < VIEW_H - 1; n++)
+            for (n = 0; n < s_view_h - 1; n++)
                 row_up();
             break;
         case KEY_PLUS:
         case KEY_ENTER:
         case ' ':
-            for (n = 0; n < VIEW_H - 1; n++)
+            for (n = 0; n < s_view_h - 1; n++)
                 row_down();
             break;
         case KEY_LEFT: /* ←ШГ, Home */

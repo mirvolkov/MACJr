@@ -335,7 +335,8 @@ int main(int argc, char *argv[], macjr_tty_t *tty)
     snprintf(s_line, sizeof(s_line), "\r\n\r\n%s%d of %d checks passed",
              s_fails ? "\x1b[91m" : "\x1b[92m", s_checks - s_fails, s_checks);
     print(s_line);
-    print("\x1b[15;1H\x1b[90m any key: exit");
+    snprintf(s_line, sizeof(s_line), "\x1b[%d;1H\x1b[90m any key: exit", macjr_tty_rows(tty));
+    print(s_line);
     macjr_display_flush(tty);
     sys_getkey();
     return s_fails != 0;

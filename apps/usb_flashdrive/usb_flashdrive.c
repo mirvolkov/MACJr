@@ -32,8 +32,13 @@
 #include "sdcard.h"
 #include "usbdev.h"
 
-#define MAX_FILES 6        /* rows 8-13 */
-#define NAME_COLS 28
+/* The file list from row 8 down to a "more" line and the hint at the
+ * bottom; its names take the width the size column leaves. Both from the
+ * tty's size (layout()). */
+#define ROW_FILES  8
+#define SIZE_COLS  10
+#define FILES_MAX  64
+#define NAME_COLS_MAX  64
 #define REFRESH_MS 300
 
 static const char *TAG = "usbdrive";
@@ -41,14 +46,35 @@ static const char *TAG = "usbdrive";
 static macjr_tty_t *s_tty;
 
 typedef struct {
-  char name[NAME_COLS + 1];
+  char name[NAME_COLS_MAX + 1];
   bool dir;
   uint32_t size;
 } entry_t;
 
-static entry_t s_files[MAX_FILES];
+static entry_t s_files[FILES_MAX];
 static int s_shown;
 static int s_total;
+static int s_max_files; /* rows for files */
+static int s_name_cols;
+static int s_row_hint;  /* the bottom row */
+
+static void layout(void) {
+  s_row_hint = macjr_tty_rows(s_tty);
+  s_max_files = s_row_hint - 1 - ROW_FILES; /* a row for "... and N more" */
+  if (s_max_files > FILES_MAX) {
+    s_max_files = FILES_MAX;
+  }
+  if (s_max_files < 0) {
+    s_max_files = 0;
+  }
+  s_name_cols = macjr_tty_cols(s_tty) - 2 - SIZE_COLS; /* a space between, the last column free */
+  if (s_name_cols > NAME_COLS_MAX) {
+    s_name_cols = NAME_COLS_MAX;
+  }
+  if (s_name_cols < 1) {
+    s_name_cols = 1;
+  }
+}
 
 static void out(const char *s) {
   macjr_tty_write(s_tty, s, strlen(s));
@@ -57,7 +83,7 @@ static void out(const char *s) {
 /* Move to row r (1-based), print the formatted text, clear the rest. */
 static void line(int r, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
 static void line(int r, const char *fmt, ...) {
-  char buf[96];
+  char buf[160];
   int n = snprintf(buf, sizeof(buf), "\x1b[%d;1H", r);
   va_list ap;
   va_start(ap, fmt);
@@ -88,9 +114,9 @@ static void list_root(void) {
   }
   struct dirent *de;
   while ((de = readdir(dir)) != NULL) {
-    if (s_shown < MAX_FILES) {
+    if (s_shown < s_max_files) {
       entry_t *e = &s_files[s_shown++];
-      snprintf(e->name, sizeof(e->name), "%.*s", NAME_COLS, de->d_name); /* cut to fit */
+      snprintf(e->name, sizeof(e->name), "%.*s", s_name_cols, de->d_name); /* cut to fit */
       e->dir = de->d_type == DT_DIR;
       char path[300];
       struct stat st;
@@ -125,15 +151,15 @@ static void draw_static(const sdmmc_card_t *card) {
       } else {
         human_size(s_files[i].size, size, sizeof(size));
       }
-      line(8 + i, "\x1b[97m%-*.*s %10s", NAME_COLS, NAME_COLS, s_files[i].name, size);
+      line(ROW_FILES + i, "\x1b[97m%-*.*s %*s", s_name_cols, s_name_cols, s_files[i].name, SIZE_COLS, size);
     }
     if (s_total > s_shown) {
-      line(8 + MAX_FILES, "\x1b[90m... and %d more", s_total - s_shown);
+      line(ROW_FILES + s_shown, "\x1b[90m... and %d more", s_total - s_shown);
     } else if (s_total == 0) {
-      line(8, "\x1b[90m(empty)");
+      line(ROW_FILES, "\x1b[90m(empty)");
     }
   }
-  line(15, "\x1b[90m Eject on the host, then Cx: back");
+  line(s_row_hint, "\x1b[90m Eject on the host, then Cx: back");
 }
 
 static void draw_status(const usbdev_msc_status_t *st, bool usb_ok) {
@@ -156,6 +182,7 @@ static void draw_status(const usbdev_msc_status_t *st, bool usb_ok) {
 /* Until Cx (or a kill): the card is the host's meanwhile. */
 int main(int argc, char *argv[], macjr_tty_t *tty) {
   s_tty = tty;
+  layout();
   list_root();
 
   sdmmc_card_t *card = NULL;

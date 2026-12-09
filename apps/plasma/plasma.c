@@ -6,13 +6,16 @@
  *   -r  rainbow: random glyphs in random colors, frame after frame
  *
  *   ════════════════[PLASMA]════════════════
- *   rows 2-14: random glyphs
- *   row 15:    hint
+ *   row 2 to the one before last: random glyphs
+ *   the last row:                 hint
+ *
+ * The animation fills whatever size the tty is.
  */
 #include <fcntl.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -21,9 +24,6 @@
 #include "monitor.h"
 
 #define TOP_ROW 2
-#define HINT_ROW 15
-#define W 40
-#define H (HINT_ROW - TOP_ROW) /* 13 rows: the last screen cell would scroll */
 #define FRAME_MS 50
 #define FLICKER 6 /* matrix: trail glyphs changed per frame */
 
@@ -33,6 +33,11 @@
 #define C_TAIL 32 /* green */
 
 static uint32_t s_seed;
+
+/* The animated area, from the tty's size (main): every column, from
+ * TOP_ROW down to the row above the hint (the last screen cell would
+ * scroll). */
+static int s_w, s_h, s_hint_row;
 
 /* xorshift32: the loader exports no rand() */
 static uint32_t rnd(void) {
@@ -53,14 +58,18 @@ static char random_glyph(void) {
 }
 
 static void draw_rainbow(macjr_tty_t *tty) {
-  char line[W * 6 + 16]; /* a color change and a glyph per cell at most */
-  for (int y = 0; y < H; y++) {
-    int n = snprintf(line, sizeof(line), "\x1b[%d;1H", TOP_ROW + y);
-    for (int x = 0; x < W; x++) {
-      n += snprintf(line + n, sizeof(line) - n, "\x1b[%um", 91 + (unsigned)(rnd() % 7)); /* bright colors */
-      line[n++] = random_glyph();
+  char buf[512];
+  for (int y = 0; y < s_h; y++) {
+    int n = snprintf(buf, sizeof(buf), "\x1b[%d;1H", TOP_ROW + y);
+    for (int x = 0; x < s_w; x++) {
+      if (n > (int)sizeof(buf) - 8) { /* a color change and a glyph per cell at most */
+        macjr_tty_write(tty, buf, n);
+        n = 0;
+      }
+      n += snprintf(buf + n, sizeof(buf) - n, "\x1b[%um", 91 + (unsigned)(rnd() % 7)); /* bright colors */
+      buf[n++] = random_glyph();
     }
-    macjr_tty_write(tty, line, n);
+    macjr_tty_write(tty, buf, n);
   }
 }
 
@@ -76,8 +85,8 @@ typedef struct {
   int tick;
 } drop_t;
 
-static drop_t s_drops[W];
-static char s_glyph[H][W]; /* what the screen shows, ' ' = empty */
+static drop_t *s_drops;  /* one per column */
+static char *s_glyph;    /* s_h rows of s_w: what the screen shows, ' ' = empty */
 static char s_out[4096];
 static int s_n;
 
@@ -95,28 +104,28 @@ static void new_drop(drop_t *d) {
 }
 
 static void put(macjr_tty_t *tty, int x, int y, char ch, int color) {
-  if (y < 0 || y >= H) {
+  if (y < 0 || y >= s_h) {
     return;
   }
   if (s_n > (int)sizeof(s_out) - 24) {
     macjr_tty_write(tty, s_out, s_n);
     s_n = 0;
   }
-  s_glyph[y][x] = ch;
+  s_glyph[y * s_w + x] = ch;
   s_n += snprintf(s_out + s_n, sizeof(s_out) - s_n, "\x1b[%d;%dH\x1b[%dm", TOP_ROW + y, x + 1, color);
   s_out[s_n++] = ch;
 }
 
 static void matrix_init(void) {
-  memset(s_glyph, ' ', sizeof(s_glyph));
-  for (int x = 0; x < W; x++) {
+  memset(s_glyph, ' ', (size_t)s_w * s_h);
+  for (int x = 0; x < s_w; x++) {
     new_drop(&s_drops[x]);
   }
 }
 
 static void draw_matrix(macjr_tty_t *tty) {
   s_n = 0;
-  for (int x = 0; x < W; x++) {
+  for (int x = 0; x < s_w; x++) {
     drop_t *d = &s_drops[x];
     if (++d->tick < d->speed) {
       continue;
@@ -125,20 +134,20 @@ static void draw_matrix(macjr_tty_t *tty) {
     d->head++;
     put(tty, x, d->head, matrix_glyph(), C_HEAD);
     put(tty, x, d->head - 1, matrix_glyph(), C_NECK);
-    if (d->head - 2 >= 0 && d->head - 2 < H) {
-      put(tty, x, d->head - 2, s_glyph[d->head - 2][x], C_TAIL);
+    if (d->head - 2 >= 0 && d->head - 2 < s_h) {
+      put(tty, x, d->head - 2, s_glyph[(d->head - 2) * s_w + x], C_TAIL);
     }
     put(tty, x, d->head - d->len, ' ', C_TAIL);
-    if (d->head - d->len >= H - 1) {
+    if (d->head - d->len >= s_h - 1) {
       new_drop(d); /* the trail has left the screen */
     }
   }
   /* Trails flicker: a few of their glyphs change. */
   for (int i = 0; i < FLICKER; i++) {
-    int x = (int)(rnd() % W);
-    int y = (int)(rnd() % H);
+    int x = (int)(rnd() % s_w);
+    int y = (int)(rnd() % s_h);
     int behind = s_drops[x].head - y; /* 2.. inside the trail */
-    if (s_glyph[y][x] != ' ' && behind >= 2) {
+    if (s_glyph[y * s_w + x] != ' ' && behind >= 2) {
       put(tty, x, y, matrix_glyph(), C_TAIL);
     }
   }
@@ -157,6 +166,20 @@ int main(int argc, char *argv[], macjr_tty_t *tty) {
     }
   }
 
+  s_w = macjr_tty_cols(tty);
+  s_hint_row = macjr_tty_rows(tty);
+  s_h = s_hint_row - TOP_ROW;
+  if (s_w < 1 || s_h < 1) {
+    return 1;
+  }
+  s_drops = malloc((size_t)s_w * sizeof(*s_drops));
+  s_glyph = malloc((size_t)s_w * s_h);
+  if (!s_drops || !s_glyph) {
+    free(s_drops);
+    free(s_glyph);
+    return 1;
+  }
+
   int fd = open(KBD_DEV_PATH, O_RDONLY);
   if (fd >= 0) {
     fcntl(fd, F_SETFL, O_NONBLOCK);
@@ -167,7 +190,7 @@ int main(int argc, char *argv[], macjr_tty_t *tty) {
   out(tty, "\x1b[?25l\x1b[0m\x1b[2J");
   macjr_tty_header(tty, "PLASMA");
   char hint[32];
-  snprintf(hint, sizeof(hint), "\x1b[%d;1H\x1b[90m Any key: exit", HINT_ROW);
+  snprintf(hint, sizeof(hint), "\x1b[%d;1H\x1b[90m Any key: exit", s_hint_row);
   out(tty, hint);
 
   for (;;) {
@@ -188,5 +211,7 @@ int main(int argc, char *argv[], macjr_tty_t *tty) {
     close(fd);
   }
   out(tty, "\x1b[0m");
+  free(s_drops);
+  free(s_glyph);
   return 0;
 }

@@ -8,7 +8,11 @@
  *
  *   int main(int argc, char *argv[], macjr_tty_t *tty);
  *
- * The screen is a 40x15 text console with ANSI escapes and CP866 glyphs.
+ * The screen is a text console with ANSI escapes and CP866 glyphs, of
+ * macjr_tty_cols(tty) x macjr_tty_rows(tty) cells: 40x15 on the board's
+ * panel, but a tty may be of any size, so a program never assumes one. It
+ * lays its screen out from those -- rows anchored to the top or the bottom
+ * edge, widths and list heights taking what is left.
  * Draw on it with the tty API (tty/tty.h): macjr_tty_write(),
  * macjr_tty_header(), macjr_tty_winsize() and macjr_display_flush() --
  * output shows up on the panel after a flush. snprintf()/vsnprintf()
