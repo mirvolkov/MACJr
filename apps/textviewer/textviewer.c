@@ -529,7 +529,7 @@ static int fail(const char *title, const char *msg, const char *detail)
     char buf[48];
     out("\x1b[0m\x1b[2J\x1b[?25l");
     macjr_tty_header(s_tty, title);
-    out("\x1b[3;2H\x1b[93m");
+    out("\x1b[3;2H\x1b[91m");
     out(msg);
     if (detail) {
         out("\x1b[4;2H\x1b[97m");

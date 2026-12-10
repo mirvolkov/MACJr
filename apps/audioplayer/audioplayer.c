@@ -298,13 +298,31 @@ static bool ends_ci(const char *s, const char *suf) {
     return true;
 }
 
+/* An error instead of playing, in red under the header, until Cx (as
+ * IMAGEVIEWER and TEXTVIEWER do). */
+static int fail(const char *msg, const char *detail) {
+    char buf[96];
+    say("\x1b[0m\x1b[2J\x1b[?25l");
+    macjr_tty_header(s_tty, "Audio Player");
+    snprintf(buf, sizeof buf, "\x1b[3;2H\x1b[91m%s", msg);
+    say(buf);
+    if (detail) {
+        snprintf(buf, sizeof buf, "\x1b[4;2H\x1b[97m%s", detail);
+        say(buf);
+    }
+    snprintf(buf, sizeof buf, "\x1b[%d;1H\x1b[0;90m Cx: exit\x1b[0m", macjr_tty_rows(s_tty));
+    say(buf);
+    while (sys_getkey() != SYS_KEY_ESC) {
+    }
+    return 1;
+}
+
 int main(int argc, char *argv[], macjr_tty_t *tty) {
     s_tty = tty;
-    macjr_tty_header(tty, "Audio Player");
-    if (argc < 2 || !argv[1]) {
-        say("\nUsage: AUDIOPLAYER <file.wav>\n");
-        return 1;
+    if (argc < 2 || !argv[1] || !argv[1][0]) {
+        return fail("No file given.", "Open a WAV file in the navigator.");
     }
+    macjr_tty_header(tty, "Audio Player");
     const char *path = argv[1];
     const char *base = strrchr(path, '/');
     base = base ? base + 1 : path;
@@ -320,9 +338,8 @@ int main(int argc, char *argv[], macjr_tty_t *tty) {
     }
     int fd = open(path, O_RDONLY);
     if (fd < 0) {
-        say("Cannot open the file.\n");
         free(s_bufs);
-        return 1;
+        return fail("Cannot open the file:", base);
     }
     s_kbd = open(KBD_DEV_PATH, O_RDONLY);
     if (s_kbd >= 0) {
