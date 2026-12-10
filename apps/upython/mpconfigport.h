@@ -18,8 +18,9 @@
 /* Our HAL header (mphalport.h lives next to this file). */
 #define MICROPY_MPHALPORT_H "mphalport.h"
 
-/* Basic Python: lists, dicts, comprehensions, exceptions, math. */
-#define MICROPY_CONFIG_ROM_LEVEL        (MICROPY_CONFIG_ROM_LEVEL_BASIC_FEATURES)
+/* Core Python: lists, dicts, sets, min/max, str % formatting, property,
+ * collections, struct, import of .py files and packages from the card. */
+#define MICROPY_CONFIG_ROM_LEVEL        (MICROPY_CONFIG_ROM_LEVEL_CORE_FEATURES)
 
 /* Exceptions (nlr) by setjmp/longjmp, as on MicroPython's ESP32 port:
  * the Xtensa assembly nlr is for the call0 ABI (ESP8266), and the S3 uses
@@ -64,21 +65,28 @@
 #define MICROPY_PY_MATH_SPECIAL_FUNCTIONS (1)
 #define MICROPY_PY_CMATH                (0)
 
-/* Disable everything that calls errno or makes OS/file syscalls. */
-#define MICROPY_PY_IO                   (0)
+/* io: StringIO and BytesIO (json uses StringIO), and io.open, the open()
+ * of modfile.c, which is also the builtin. */
+#define MICROPY_PY_IO                   (1)
 #define MICROPY_PY_IO_IOBASE            (0)
-#define MICROPY_PY_IO_BYTESIO           (0)
+#define MICROPY_PY_IO_BYTESIO           (1)
 #define MICROPY_PY_IO_BUFFEREDWRITER    (0)
+/* MicroPython's own os, select and errno call errno, which programs don't
+ * have: off (modfile.c has an os of its own). */
 #define MICROPY_PY_OS                   (0)
 #define MICROPY_PY_OS_UNAME             (0)
 #define MICROPY_PY_TIME                 (1) /* ticks_ms/us, ticks_diff, sleep (mphalport.h) */
 #define MICROPY_PY_UERRNO               (0)
 #define MICROPY_PY_USELECT              (0)
 
-/* Minimal sys (no path, no stream objects). */
+/* Minimal sys (no stream objects). No sys.path: `import x` looks for x.py
+ * or the package x/ in the working directory (os.getcwd(), the script's
+ * directory), as CPython does in the script's one. sys.modules and
+ * sys.argv (the script's path and its arguments) are there. */
 #define MICROPY_PY_SYS                  (1)
 #define MICROPY_PY_SYS_PATH             (0)
-#define MICROPY_PY_SYS_MODULES          (0)
+#define MICROPY_PY_SYS_MODULES          (1)
+#define MICROPY_PY_SYS_ARGV             (1)
 #define MICROPY_PY_SYS_STDIN            (0)
 #define MICROPY_PY_SYS_STDOUT           (0)
 #define MICROPY_PY_SYS_STDERR           (0)
@@ -115,7 +123,8 @@
 /* ulab: numpy and scipy (vendor/ulab), as `import numpy as np` (modnumpy.c)
  * or `from ulab import numpy`. Its defaults (ulab.h: 2 dimensions, complex
  * arrays, all functions), except load/save/loadtxt/savetxt: they open
- * files, and this port has no file system in Python. Floats are the
+ * files through MicroPython's VFS, which this port doesn't have (its
+ * open() is modfile.c's, on the firmware's calls). Floats are the
  * port's float32. */
 #define MODULE_ULAB_ENABLED             (1)
 #define ULAB_NUMPY_HAS_LOAD             (0)
@@ -133,8 +142,29 @@ struct _ndarray_obj_t;
 bool ulab_dot_fast(struct _ndarray_obj_t *a, struct _ndarray_obj_t *b, float *out, size_t m, size_t n, size_t k);
 #define ULAB_DOT_HOOK                   ulab_dot_fast
 
+/* Files: open() (text and binary, read/write/append), and a small os
+ * module (getcwd, chdir, listdir, remove, mkdir, rmdir, stat), both in
+ * modfile.c on the firmware's POSIX calls. Relative paths are taken from
+ * the working directory, which the interpreter keeps itself. input() is
+ * main.c's line reader. */
+#define MICROPY_PORT_BUILTINS \
+    { MP_ROM_QSTR(MP_QSTR_input), MP_ROM_PTR(&mp_builtin_input_obj) },
+
+/* json (dumps/loads, dump/load on files) and random (seeded from the
+ * microsecond timer when imported). */
+#define MICROPY_PY_JSON                 (1)
+#define MICROPY_PY_RANDOM               (1)
+#define MICROPY_PY_RANDOM_EXTRA_FUNCS   (1)
+#define MICROPY_MODULE_BUILTIN_INIT     (1)
+int64_t esp_timer_get_time(void);
+#define MICROPY_PY_RANDOM_SEED_INIT_FUNC ((uint32_t)esp_timer_get_time())
+
+/* Unicode strings: len() and slices count characters, not UTF-8 bytes.
+ * The tty shows CP866: stdout turns UTF-8 into it (Cyrillic, box drawing,
+ * common punctuation; anything else is '?'), mphalport.c. */
+#define MICROPY_PY_BUILTINS_STR_UNICODE (1)
+
 /* Keep binary size reasonable. */
-#define MICROPY_PY_BUILTINS_STR_UNICODE (0)
 #define MICROPY_ERROR_REPORTING         (MICROPY_ERROR_REPORTING_TERSE)
 
 /* sys.platform and the banner's machine part (sys.implementation._machine). */

@@ -133,7 +133,7 @@ EMBED_CFLAGS := -std=gnu99 -O2 \
   -I $(EMBED_DIR)/ulab \
   $(filter -I% -D% '-D% @%,$(FW_FLAGS))
 
-UPHY_SRCS  := upython/main.c upython/mphalport.c
+UPHY_SRCS  := upython/main.c upython/mphalport.c upython/modfile.c upython/modmacjr.c
 UPHY_OBJS  := $(patsubst %.c,$(OUT)/obj/%.o,$(UPHY_SRCS))
 # port/mphalport.c is the package's printf stub; upython/mphalport.c
 # replaces it with the tty. py/vm.c is replaced by upython/vm.c, the same
@@ -145,7 +145,8 @@ UPHY_OBJS  := $(patsubst %.c,$(OUT)/obj/%.o,$(UPHY_SRCS))
 # ulab (numpy, scipy) is micropython_embed/ulab, up to four levels deep;
 # upython/modnumpy.c names its modules numpy and scipy; upython/ulab_fast.c
 # has the esp-dsp fast paths ulab.patch hooks in. Its numpy/io/io.c
-# is only load/save (off: no files in Python here) and wants the VFS headers.
+# is only load/save (off: they need MicroPython's VFS, which this port
+# doesn't have -- its open() is upython/modfile.c) and wants the VFS headers.
 EMBED_SRCS := $(filter-out $(EMBED_DIR)/port/mphalport.c $(EMBED_DIR)/py/vm.c \
                 $(EMBED_DIR)/ports/esp32/machine_pwm.c $(EMBED_DIR)/ports/esp32/machine_adc.c \
                 $(EMBED_DIR)/ports/esp32/machine_adc_block.c $(EMBED_DIR)/ulab/numpy/io/io.c, \
@@ -175,13 +176,10 @@ $(OUT)/obj/upython/vm_xtensa.o: upython/vm_xtensa.S
 	@mkdir -p $(dir $@)
 	$(CC) -c $< -o $@
 
-# upython glue: compiled with firmware flags + embed includes
-$(OUT)/obj/upython/main.o: upython/main.c $(EMBED_SENTINEL) ../sdk/include/macjr.h
-	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) -I upython -I $(EMBED_DIR) -I $(EMBED_DIR)/port \
-	      -Wno-unused-function -c $< -o $@
-
-$(OUT)/obj/upython/mphalport.o: upython/mphalport.c $(EMBED_SENTINEL) ../sdk/include/macjr.h
+# upython glue: compiled with firmware flags + embed includes. main.c and
+# mphalport.c are the interpreter's ends (the tty, the keys); modfile.c is
+# open(), os and import from the card; modmacjr.c the macjr module.
+$(UPHY_OBJS): $(OUT)/obj/upython/%.o: upython/%.c $(EMBED_SENTINEL) ../sdk/include/macjr.h
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -I upython -I $(EMBED_DIR) -I $(EMBED_DIR)/port \
 	      -Wno-unused-function -c $< -o $@

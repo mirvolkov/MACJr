@@ -22,12 +22,12 @@ PYTHON ?= python3
 # defines (its compile_commands.json, as apps/Makefile reads them)
 CROSS_COMPILE := xtensa-esp32s3-elf-
 FW_FLAGS := $(shell $(PYTHON) ../tools/appflags.py ../../build/compile_commands.json)
-CFLAGS   += $(FW_FLAGS) -Iidf6
+CFLAGS   += $(FW_FLAGS) -Iidf6 -I../../sdk/include
 
 # extmod modules to add: the embed package takes only py/. They go into
 # the qstr scan here (before embed.mk reads SRC_QSTR) and are copied into
 # micropython_embed/extmod after it is generated.
-EMBED_EXTMOD := modtime modmachine machine_pwm machine_adc machine_adc_block machine_i2c \
+EMBED_EXTMOD := modtime modjson modrandom modmachine machine_pwm machine_adc machine_adc_block machine_i2c \
                 machine_spi machine_signal machine_pulse machine_mem \
                 machine_pinbase virtpin
 
@@ -44,6 +44,9 @@ SRC_QSTR    += $(ESP32_PORT)/adc.c machine_pin.c
 # includes drivers/bus/spi.h)
 DRIVERS_BUS := spi.h softspi.c
 SRC_QSTR    += drivers/bus/softspi.c
+
+# The port's own modules: open() and os (modfile.c), macjr (modmacjr.c)
+SRC_QSTR    += modfile.c modmacjr.c
 
 # The pin table, by the esp32 port's generator: all 55 GPIOs, of which
 # machine_pin.h's MICROPY_HW_ENABLE_GPIOn (flash, PSRAM and USB pins off)

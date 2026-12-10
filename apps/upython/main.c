@@ -12,6 +12,9 @@
  * .py file (main/main.c). A script exits with code 0, or 1 when it ended
  * with an exception (the traceback is printed first, and stays on screen
  * until a key is pressed). input([prompt]) reads a line on the keyboard.
+ * The script's directory is the working directory (modfile.c): its own
+ * modules import from there, open() takes relative paths from there.
+ * sys.argv is the script's path and the arguments after it.
  *
  * In the REPL a line that opens a block (`for ...:`) continues on "..."
  * lines until an empty one; an expression's value is printed, as in any
@@ -49,6 +52,7 @@
 static macjr_tty_t *s_tty;
 
 void upy_set_tty(macjr_tty_t *tty); /* mphalport.c */
+void upy_set_cwd(const char *dir);  /* modfile.c */
 
 static void twrite(const char *s) { macjr_tty_write(s_tty, s, strlen(s)); }
 static void flush(void) { macjr_display_flush(s_tty); }
@@ -111,8 +115,19 @@ static char *read_file(const char *path, size_t *len) {
     return buf;
 }
 
-static int run_file(const char *path) {
+static int run_file(int argc, char *argv[]) {
+    const char *path = argv[0];
     const char *name = base_name(path);
+
+    /* the working directory: the script's own */
+    char dir[256];
+    snprintf(dir, sizeof(dir), "%.*s", (int)(name - path), path);
+    if (dir[0]) {
+        upy_set_cwd(dir);
+    }
+    for (int i = 0; i < argc; i++) {
+        mp_obj_list_append(mp_sys_argv, mp_obj_new_str(argv[i], strlen(argv[i])));
+    }
     macjr_tty_header(s_tty, name);
     flush();
 
@@ -180,8 +195,8 @@ static bool read_line(char *buf, size_t size) {
 
 /* input([prompt]) -> the line typed, without the end; '' for Cx on an
  * empty line. The REPL's line reader: echo, В↑ ends it, Cx deletes. A
- * global of __main__ (MicroPython's own input() needs its readline
- * library, which the embed package doesn't have). */
+ * built-in (mpconfigport.h), in place of MicroPython's own, which needs
+ * its readline library, not in the embed package. */
 static mp_obj_t input_fn(size_t n_args, const mp_obj_t *args) {
     if (n_args > 0) {
         twrite(mp_obj_str_get_str(args[0]));
@@ -195,7 +210,7 @@ static mp_obj_t input_fn(size_t n_args, const mp_obj_t *args) {
     }
     return mp_obj_new_str(line, strlen(line));
 }
-static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(input_obj, 0, 1, input_fn);
+MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(mp_builtin_input_obj, 0, 1, input_fn);
 
 static void run_repl(void) {
     macjr_tty_header(s_tty, "MicroPython");
@@ -253,11 +268,10 @@ int main(int argc, char *argv[], macjr_tty_t *tty) {
     int stack_top;
     mp_embed_init(heap, heap_size, &stack_top);
     mp_stack_set_limit(STACK_LIMIT); /* deep recursion: RuntimeError, not a crash */
-    mp_store_global(qstr_from_str("input"), MP_OBJ_FROM_PTR(&input_obj));
 
     int status = 0;
     if (argc > 1) {
-        status = run_file(argv[1]);
+        status = run_file(argc - 1, argv + 1);
     } else {
         run_repl();
     }
