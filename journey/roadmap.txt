@@ -3,7 +3,6 @@ OS:
   - signal dispatcher + app lifecycle
   - per-app stack definition
 - unix-like src distribution model (compile, register, open by extension)
-- stream redirect model like /dev/uart > /db/log1.txt, or si5351 > /dev/i2c
 - bash/ssh + run wifi as AP
 - stdio-based apps ls/cp/etc
 
@@ -14,6 +13,3 @@ Extensions:
 - CAN bus
 - NFC (needs extra hardware)
 - make second usb work as programming port for macos
-
-Apps:
-- Politics game
