@@ -1,4 +1,4 @@
-# 14. Four games, and the accelerator that wasn't
+# 14. Five games, and the accelerator that wasn't
 
 MACJr grew four programs whose only job is play: `LIFE.ELF`, a full-screen
 cellular automaton; `TETRIS.ELF`, a falling-block game drawn entirely in the
@@ -7,7 +7,9 @@ console; `SNAKE.ELF`, which reuses Tetris's keys and screen layout; and
 of them are strict console apps that touch nothing but the tty; the fourth
 paints the panel directly. Between them they answered a hardware question,
 stress-tested the 40x15 text screen, and gave the idle machine something to
-do.
+do. A fifth game came later and isn't a C program at all: *Politica*, a
+Python text strategy game written for a Mac terminal, which now runs on the
+board under `UPYTHON.ELF`.
 
 ## Life is a convolution
 
@@ -141,8 +143,100 @@ It is also the system's screensaver: the boot menu launches `PLASMA.ELF` with
 no arguments when it sits idle, so a resting MACJr shows the rain until a key
 brings the navigator back.
 
+## Politica: a Mac game on a Python that couldn't open a file
+
+Politica is a geopolitical strategy game in Russian: ten countries with
+population, economy, army, stability, tech and health, and 45 scenarios,
+each a Python module with a title, a description and a list of options. A
+choice changes the world and queues the next scenarios; random storylines
+(an AI breakthrough, a cure for disease, a revolution) wedge in along the
+way. On the Mac it prints a numbered menu and reads the choice with
+`input()`. The task was to run the same code on MACJr, with the title as the
+header, the description at the top and the options as a scrollable list.
+
+The game was the easy half. The MicroPython from story 12 could run a
+script, but nothing past the script itself:
+
+- it couldn't **import** from the card -- `mp_import_stat()` said every file
+  was missing, so `from engine.game import Game` failed;
+- it had no **`open()`**, so the save file couldn't be written, and no
+  `json` to write it in, no `random` and no `os.remove`;
+- it was built at the BASIC feature level, which has no **`min()`**,
+  **`max()`**, **`set`** or **`str %`**, all of which the scenarios use;
+- strings were **bytes**: `len("Куба")` was 8, so text couldn't be wrapped
+  to 40 columns; and the tty draws CP866, so UTF-8 Cyrillic came out as junk.
+
+So upython grew. The feature level went to CORE, with `json`, `random`
+(seeded from the microsecond timer), `io` and Unicode strings on top.
+`modfile.c` is `open()`, a small `os` and the import hooks, all on the
+firmware's POSIX calls. The board has no working directory, so the
+interpreter keeps one -- the script's own directory when it runs one -- and
+resolves relative paths against it, as CPython does with the script's
+directory. Programs have no `errno` (it is per task in picolibc), so errors
+are worked out instead: `stat()` first, and `ENOENT` if the path isn't
+there, `EEXIST` if it shouldn't be, `EIO` otherwise. On the way out, stdout
+turns UTF-8 into CP866 with the table `TEXTVIEWER` already had, and puts a
+character back together if a write splits it. The new `macjr` module gives
+a Python program what a full-screen console app needs: `cols()`, `rows()`,
+`getkey()` with the key codes, and `header()`. `UPYTHON.ELF` is now
+433 KB.
+
+Two traps came up in the build. `json.loads` reads through a `StringIO`,
+so with `io` off the link failed on `mp_type_stringio`. `input()` had been
+a global of `__main__`, so `engine/game.py` couldn't see it; it is now a
+real builtin.
+
+On the game side, `dataclasses`, `typing` and `importlib` went (MicroPython
+has none of them): `Agent` and `Choice` became plain classes, and the
+loader uses `__import__(name, None, None, ["Scenario"])`, which returns the
+module itself in both Pythons. A new `engine/ui.py` holds the screen, in
+two versions picked by `sys.platform`: the Mac console as before, and a
+MACJr screen drawn with ANSI escapes and laid out from the tty's size. The
+loader points each scenario's `print()` at the UI, so the 45 scenarios
+didn't change.
+
+```
+|============[Конец болезней]============|
+|Europe объявляет об универсальной       |
+|терапии: рак, деменция и старение       |
+|отступают, продолжительность жизни      |
+|растёт на 12 лет, смертность от болезней|
+|падает на 92%. Но та же платформа умеет |
+|конструировать и патогены.              |
+|────────────────────────────────────────|
+| 1. Открыть лекарство миру — здоровье  ▲|
+|    +8%, ВВП +20 всем                  ■|
+| 2. Патент и монополия — +150 ВВП      ▒|
+|    первооткрывателю, ярость бедных    ▒|
+| 3. Военные засекречивают платформу —  ▒|
+|    двойное назначение, биооружие      ▼|
+| ↑↓ выбор  В↑ ок  Cx выход              |
+```
+
+The descriptions were hard-wrapped for 80 columns, so they are joined back
+into paragraphs and wrapped again to the screen. Options wrap with a hanging
+indent, and the list is drawn like the firmware's list window. The list
+gets at least half the rows, and a longer description scrolls with − and +.
+What a choice prints shows on a page of its own, under the option chosen.
+The game saves after every turn, so Cx can leave at any point and the next
+launch picks up from there.
+
+Before the board, the game ran under MicroPython's unix port on the Mac:
+first with the console UI, then with the MACJr UI against a fake `macjr`
+module and a 40x15 virtual screen that flagged any write past the edge.
+Random play turned up a bug that had always been in the game: options are
+hidden when a country can't do them, which shifts the ones after, but two
+scenarios still branched on the shifted position. When the cyber option
+was hidden, "Разрядка" ran the info-war branch and crashed on `max()` of
+an empty list -- under CPython too. `Strategy.declared_index()` maps the
+position back. After that, 80 console games and 40 screen games ran without
+an error, and peak stack use stayed near 2.5 KB of the 12 KB allowed. On
+the board, the game runs from `/POLITICA/main.py` on the card.
+
 **Result:** a 320x240 Game of Life in a 3.3 KB program and a concrete answer to
 "which accelerator?" -- for a one-bit automaton, the register itself; a Tetris
 that fits a 10x13 well into a 40x15 text console with nothing but glyphs; a
-Snake on the same keys that redraws only the cells that move; and a
-falling-rain screensaver for the idle machine.
+Snake on the same keys that redraws only the cells that move; a
+falling-rain screensaver for the idle machine; and a Python strategy game
+from the Mac running unchanged in logic on the board, which needed upython
+to learn files, imports from the card, `json`, Unicode and CP866 output.
