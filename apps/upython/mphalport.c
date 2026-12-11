@@ -4,14 +4,15 @@
  * stdout → macjr_tty_write (LCD), UTF-8 turned into CP866
  * stdin  → sys_getkey with MK-52 → ASCII translation
  *
- * A USB keyboard (F + А↑) sends ASCII, used as it is; Enter and Backspace
- * come as В↑ and Cx.
+ * A USB keyboard (F + А↑) sends ASCII, used as it is; Enter comes as В↑,
+ * Esc as Cx.
  *
  * Key layout (see components/hal/keyboard/keyboard.h):
  *
  *   Direct:   0-9 → '0'-'9',  . → '.',  + → '+',  − → '-',  × → '*',
  *             ÷ → '/',  ↔ → '=',  /-/ → '(',  ВП → ')',  А↑ → ' ',
- *             В↑ → '\n' (Enter),  Cx → '\b' (backspace)
+ *             В↑ → '\n' (Enter),  ←ШГ → '\b' (backspace, as in every
+ *             app),  Cx → ESC (drop the line, or exit on an empty one)
  *
  *   F-prefix: 1→'''  2→':'  3→','  4→'['  5→']'  6→'{'  7→'}'
  *             8→'"'  9→'_'  0→'%'  .→'!'  В↑→'\t'  ВП→'#'  ↔→'<'
@@ -276,7 +277,8 @@ static void translate_key(int key) {
     case KEY_MK_SWAP:  buf_put('='); return; /* ↔   → = */
     case KEY_MK_A_UP:  buf_put(' '); return; /* А↑  → space */
     case KEY_MK_ENTER: buf_put('\n'); return;
-    case KEY_ESC:      buf_put('\b'); return; /* Cx  → backspace */
+    case KEY_MK_STEP_BCK: buf_put('\b'); return; /* ←ШГ → backspace */
+    case KEY_ESC:      buf_put(0x1b); return; /* Cx  → ESC: back */
     default:           return;
     }
 }

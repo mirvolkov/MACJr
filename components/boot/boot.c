@@ -46,6 +46,13 @@
  * TEXTVIEWER.ELF), Cx goes up a directory. The selection is black on cyan,
  * as in DOS Navigator.
  *
+ * A program that declares parameters (MACJR_PARAMS, macjr.h) is asked
+ * for them before it starts: with several lines a window lists them
+ * (П→x / x→П, В↑ picks), and each <value> in the line picked gets an
+ * input window (В↑ takes the text, ←ШГ is backspace, as in every app;
+ * Cx in the list or in an input dismisses it: back to the navigator). With one line only its values are asked for; with
+ * none, nothing.
+ *
  * F + С/П runs USB_FLASHDRIVE.ELF from /bin: the SD card as a USB drive.
  *
  * F + В↑ (Alt+Enter on a USB keyboard) opens the file menu on the
@@ -1184,11 +1191,254 @@ static bool file_menu(macjr_tty_t *tty, int fd, char *path, size_t path_len, con
   return false;
 }
 
+/* ---- program parameters (MACJR_PARAMS) ------------------------------- */
+
+#define PARAMS_LINES 16
+#define INPUT_MAX    64 /* a value typed in */
+
+typedef struct {
+  int n;
+  char *args[PARAMS_LINES];  /* each line's arguments, in s_params */
+  char *label[PARAMS_LINES]; /* what the list shows for it */
+} params_t;
+
+static char s_params[MACJR_PARAMS_MAX + 1];
+
+/* Split a MACJR_PARAMS text into its lines, each into the arguments and
+ * the label after the tab (in place). Blank lines are left out. */
+static void params_parse(char *text, params_t *p) {
+  p->n = 0;
+  for (char *line = text; *line && p->n < PARAMS_LINES;) {
+    char *end = strchr(line, '\n');
+    char *next = end ? end + 1 : line + strlen(line);
+    if (end) {
+      *end = '\0';
+    }
+    char *tab = strchr(line, '\t');
+    if (tab) {
+      *tab = '\0';
+    }
+    if (tab || *line) {
+      p->args[p->n] = line;
+      p->label[p->n] = tab && tab[1] ? tab + 1 : line;
+      p->n++;
+    }
+    line = next;
+  }
+}
+
+/* The list of lines to pick from: a window with a list inside. */
+typedef struct {
+  const char *title;
+  macjr_tty_window_t win;
+  macjr_tty_list_t list;
+} pick_t;
+
+static void pick_item(int index, char *text, size_t len, void *ctx) {
+  const params_t *p = ctx;
+  snprintf(text, len, "%s", p->label[index][0] ? p->label[index] : "(no arguments)");
+}
+
+static void pick_draw(macjr_tty_t *tty, const void *ctx) {
+  const pick_t *k = ctx;
+  macjr_tty_window_draw(tty, &k->win, k->title);
+  macjr_tty_list_draw(tty, &k->list);
+}
+
+/* The line picked (В↑), -1 on Cx. */
+static int params_pick(macjr_tty_t *tty, int fd, const char *title, params_t *p) {
+  pick_t k = {.title = title};
+  int rows = p->n < s_list_rows - 2 ? p->n : s_list_rows - 2; /* a row of the panel above and below */
+  if (rows < 1) {
+    rows = 1;
+  }
+  macjr_tty_window_center(tty, &k.win, MENU_W, rows + 2);
+  macjr_tty_list_init(&k.list, k.win.row + 1, k.win.col + 1, k.win.width - 2, rows, pick_item, p);
+  macjr_tty_list_set_count(&k.list, p->n);
+  modal_show(tty, pick_draw, &k, true);
+  for (;;) {
+    switch (modal_key(tty, fd, pick_draw, &k)) {
+      case KEY_UP:
+        macjr_tty_list_move(&k.list, -1);
+        break;
+      case KEY_DOWN:
+        macjr_tty_list_move(&k.list, 1);
+        break;
+      case KEY_HOME:
+        macjr_tty_list_move(&k.list, -k.list.count);
+        break;
+      case KEY_END:
+        macjr_tty_list_move(&k.list, k.list.count);
+        break;
+      case KEY_OPEN:
+        return k.list.sel;
+      case KEY_ESC:
+        return -1;
+      default:
+        continue;
+    }
+    macjr_tty_list_draw(tty, &k.list);
+    macjr_display_flush(tty);
+  }
+}
+
+/* A value typed in: a window with the text and a cursor after it. */
+typedef struct {
+  const char *title;
+  char text[INPUT_MAX];
+} input_t;
+
+static void input_draw(macjr_tty_t *tty, const void *ctx) {
+  const input_t *in = ctx;
+  macjr_tty_window_t win;
+  macjr_tty_window_center(tty, &win, MSG_W, 5);
+  macjr_tty_window_draw(tty, &win, in->title);
+  int room = win.width - 4; /* a space in from the frame each side */
+  int len = (int)strlen(in->text);
+  const char *shown = len + 1 > room ? in->text + len + 1 - room : in->text; /* the end, when it is long */
+  char line[INPUT_MAX + 2];
+  snprintf(line, sizeof(line), "%s_", shown);
+  macjr_tty_window_text(tty, &win, 1, "93", false, line);
+  macjr_tty_window_text(tty, &win, 2, "90", true, "\x82^ ok   \x98\x83 del   Cx back");
+}
+
+/* The character a key types into an input, 0 if none: a USB keyboard's or
+ * K + key's ASCII as it is, the MK-52's digits and signs. */
+static int input_char(int key) {
+  int digit = digit_of(key);
+  if (digit >= 0) {
+    return '0' + digit;
+  }
+  switch (key) {
+    case KEY_MK_DOT:
+      return '.';
+    case KEY_MK_MINUS:
+    case KEY_MK_NEG:
+      return '-';
+    case KEY_MK_PLUS:
+      return '+';
+    case KEY_MK_MUL:
+      return '*';
+    case KEY_MK_DIV:
+      return '/';
+    default:
+      return key >= ' ' && key < 127 ? key : 0;
+  }
+}
+
+/* Ask for the value `title`, starting from `init`: В↑ takes it, ←ШГ is
+ * backspace (as in every app), Cx dismisses the input (false). */
+static bool params_input(macjr_tty_t *tty, int fd, const char *title, const char *init, char *out, size_t len) {
+  input_t in = {.title = title};
+  snprintf(in.text, sizeof(in.text), "%s", init);
+  modal_show(tty, input_draw, &in, true);
+  for (;;) {
+    int key = modal_key(tty, fd, input_draw, &in);
+    size_t n = strlen(in.text);
+    if (key == KEY_OPEN || key == '\r' || key == '\n') {
+      snprintf(out, len, "%s", in.text);
+      return true;
+    }
+    if (key == KEY_ESC) {
+      return false;
+    }
+    if (key == KEY_MK_STEP_BCK || key == '\b' || key == 127) {
+      if (n == 0) {
+        continue;
+      }
+      in.text[n - 1] = '\0';
+    } else {
+      int c = input_char(key);
+      if (!c || n + 1 >= sizeof(in.text)) {
+        continue;
+      }
+      in.text[n] = (char)c;
+      in.text[n + 1] = '\0';
+    }
+    modal_show(tty, input_draw, &in, false);
+  }
+}
+
+/* The next word of `*at`, split at spaces, cut off in place; NULL at the
+ * end. A <...> word may hold spaces: it ends at its '>'. */
+static char *next_word(char **at) {
+  char *w = *at;
+  while (*w == ' ') {
+    w++;
+  }
+  if (!*w) {
+    return NULL;
+  }
+  char *end = *w == '<' ? strchr(w, '>') : NULL;
+  end = end ? end + 1 : w + strcspn(w, " ");
+  *at = *end ? end + 1 : end;
+  *end = '\0';
+  return w;
+}
+
+/* The arguments of a line, split at spaces, into `args`; each <name> (or
+ * <name=init>) word asked for. False on Cx. */
+static bool params_args(macjr_tty_t *tty, int fd, char *line, boot_args_t *args) {
+  size_t used = 0;
+  for (char *w, *at = line; (w = next_word(&at));) {
+    char value[INPUT_MAX];
+    const char *arg = w;
+    size_t wl = strlen(w);
+    if (wl >= 2 && w[0] == '<' && w[wl - 1] == '>') {
+      w[wl - 1] = '\0';
+      char *eq = strchr(w + 1, '=');
+      if (eq) {
+        *eq = '\0';
+      }
+      if (!params_input(tty, fd, w + 1, eq ? eq + 1 : "", value, sizeof(value))) {
+        return false;
+      }
+      arg = value;
+    }
+    size_t al = strlen(arg) + 1;
+    if (args->argc == BOOT_ARGS_MAX || used + al > sizeof(args->buf)) {
+      ESP_LOGW(TAG, "too many arguments: the rest left out");
+      break;
+    }
+    args->argv[args->argc++] = memcpy(args->buf + used, arg, al);
+    used += al;
+  }
+  return true;
+}
+
+/* A program picked at `path`: its parameters asked for (MACJR_PARAMS,
+ * macjr.h) into `args`, none if it declares none. False if Cx gave up. */
+static bool ask_params(macjr_tty_t *tty, int fd, const char *path, boot_args_t *args) {
+  args->argc = 0;
+  const char *name = base_of(path);
+  if (strcasecmp(ext_of(name), "ELF") != 0 || exec_params(path, s_params, sizeof(s_params)) == 0) {
+    return true;
+  }
+  params_t p;
+  params_parse(s_params, &p);
+  if (p.n == 0) {
+    return true;
+  }
+  int i = 0;
+  if (p.n > 1 && (i = params_pick(tty, fd, name, &p)) < 0) {
+    return false;
+  }
+  if (!params_args(tty, fd, p.args[i], args)) {
+    args->argc = 0;
+    return false;
+  }
+  for (int a = 0; a < args->argc; a++) {
+    ESP_LOGI(TAG, "argv[%d] = \"%s\"", a + 1, args->argv[a]);
+  }
+  return true;
+}
+
 
 void boot_select(macjr_tty_t *tty, const boot_builtin_t *builtins, int n_builtins, char *path, size_t path_len,
-                 const boot_builtin_t **builtin) {
+                 const boot_builtin_t **builtin, boot_args_t *args) {
   s_builtins = builtins;
   s_n_builtins = n_builtins;
+  args->argc = 0;
   layout(tty);
   char keep[PATH_LEN] = "";
   if (!s_cwd[0]) {
@@ -1252,12 +1502,12 @@ void boot_select(macjr_tty_t *tty, const boot_builtin_t *builtins, int n_builtin
         leave_dir();
         break;
       case KEY_OPEN:
-        if (open_selected(path, path_len, builtin)) {
+        if (open_selected(path, path_len, builtin) && (*builtin || ask_params(tty, fd, path, args))) {
           goto picked;
         }
         break;
       case KEY_MENU:
-        if (file_menu(tty, fd, path, path_len, builtin)) {
+        if (file_menu(tty, fd, path, path_len, builtin) && (*builtin || ask_params(tty, fd, path, args))) {
           goto picked;
         }
         break;

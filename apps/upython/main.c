@@ -18,10 +18,11 @@
  *
  * In the REPL a line that opens a block (`for ...:`) continues on "..."
  * lines until an empty one; an expression's value is printed, as in any
- * Python REPL. Cx on an empty line ends a block, or exits.
+ * Python REPL. ←ШГ deletes a character, Cx the line typed; Cx on an empty
+ * line ends a block, or exits.
  *
  * Key translation (see mphalport.c):
- *   Direct:   0-9 . + - * / = ( ) space  В↑=Enter  Cx=Backspace
+ *   Direct:   0-9 . + - * / = ( ) space  В↑=Enter  ←ШГ=Backspace  Cx=back
  *   F+key:    ' : , [ ] { } " _ % ! # == += -= ** // ^ &  F+В↑=Tab
  *   K+key:    a-z  (1→a … 0→j, . → k, etc.)
  */
@@ -154,7 +155,8 @@ static int run_file(int argc, char *argv[]) {
 
 /* ---------- REPL ---------- */
 
-/* One line with echo; В↑ ends it. False for Cx on an empty line. */
+/* One line with echo; В↑ ends it, ←ШГ (backspace) deletes a character,
+ * Cx (ESC) the whole line. False for Cx on an empty line. */
 static bool read_line(char *buf, size_t size) {
     size_t len = 0;
     buf[0] = '\0';
@@ -165,13 +167,23 @@ static bool read_line(char *buf, size_t size) {
             flush();
             return true;
         }
-        if (c == '\b' || c == 127) {
+        if (c == 0x1b) {
             if (len == 0) {
                 return false;
             }
-            buf[--len] = '\0';
-            twrite("\b \b");
+            for (; len > 0; len--) {
+                twrite("\b \b");
+            }
+            buf[0] = '\0';
             flush();
+            continue;
+        }
+        if (c == '\b' || c == 127) {
+            if (len > 0) {
+                buf[--len] = '\0';
+                twrite("\b \b");
+                flush();
+            }
             continue;
         }
         if (c == '\t') {
@@ -194,7 +206,7 @@ static bool read_line(char *buf, size_t size) {
 /* ---------- input() ---------- */
 
 /* input([prompt]) -> the line typed, without the end; '' for Cx on an
- * empty line. The REPL's line reader: echo, В↑ ends it, Cx deletes. A
+ * empty line. The REPL's line reader: echo, В↑ ends it, ←ШГ deletes. A
  * built-in (mpconfigport.h), in place of MicroPython's own, which needs
  * its readline library, not in the embed package. */
 static mp_obj_t input_fn(size_t n_args, const mp_obj_t *args) {

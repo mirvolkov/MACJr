@@ -1,9 +1,10 @@
 /*
  * PLASMA.ELF -- screen animation until any key, in one of two modes:
  *
- *   -m  matrix: green glyphs rain down the columns (the default, which
- *       the boot menu runs: it passes no arguments)
+ *   -m  matrix: green glyphs rain down the columns (the default)
  *   -r  rainbow: random glyphs in random colors, frame after frame
+ *
+ * Started from the navigator, it asks which (MACJR_PARAMS).
  *
  *   ════════════════[PLASMA]════════════════
  *   row 2 to the one before last: random glyphs
@@ -155,6 +156,9 @@ static void draw_matrix(macjr_tty_t *tty) {
 }
 
 /* ---- main ---------------------------------------------------------------- */
+
+MACJR_PARAMS("-m\tMatrix\n"
+             "-r\tRainbow");
 
 int main(int argc, char *argv[], macjr_tty_t *tty) {
   bool rainbow = false;

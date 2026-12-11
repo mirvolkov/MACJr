@@ -95,6 +95,18 @@ void exec_launch(macjr_tty_t *tty, const char *path);
  * opens a file with the program for it (a .py script with UPYTHON.ELF). */
 void exec_launch_with(macjr_tty_t *tty, const char *path, const char *arg);
 
+/* exec_launch() with `argc` arguments: argv[1..] = `args` (at most
+ * EXEC_ARGS_MAX). How the navigator starts a program with the parameters
+ * picked from its MACJR_PARAMS list. */
+#define EXEC_ARGS_MAX 8
+void exec_launch_args(macjr_tty_t *tty, const char *path, int argc, char *const args[]);
+
+/* The parameter list the program at `path` declares with MACJR_PARAMS()
+ * (macjr.h), read from the file without loading it: its text, cut to
+ * `len` - 1 bytes, goes to `buf` (always NUL-terminated). Its length;
+ * 0 (and "") if it declares none. */
+size_t exec_params(const char *path, char *buf, size_t len);
+
 /* exec_launch() for a program built into the firmware: `entry` is its
  * main(), `name` its argv[0]. For development: no SD card round trip. */
 void exec_launch_main(macjr_tty_t *tty, const char *name, macjr_main_t entry);

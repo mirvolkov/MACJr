@@ -598,25 +598,32 @@ static esp_err_t read_file(const char *path, uint8_t **out, size_t *out_size) {
   return ESP_OK;
 }
 
-/* ---- the program's stack ---------------------------------------------- */
+/* ---- what the program declares (macjr.h) ----------------------------- */
 
 #define SHT_DYNSYM_   11 /* section type of .dynsym */
 #define STACK_SYMBOL  "macjr_stack_size"
+#define PARAMS_SYMBOL "macjr_params"
+#define SYMBOL_MAX    32 /* longest name looked for, NUL included */
 
 static bool read_at(FILE *f, long offset, void *buf, size_t len) {
   return fseek(f, offset, SEEK_SET) == 0 && fread(buf, 1, len, f) == len;
 }
 
-/* The stack size the program at `path` declares with MACJR_STACK()
- * (macjr.h): the value of its exported constant macjr_stack_size, found
- * through the file's section headers and .dynsym before the program is
- * loaded, since its task (and stack) comes first. 0 if it declares none. */
-static unsigned declared_stack(const char *path) {
+/* The bytes of the exported constant `name` of the program at `path`,
+ * found through the file's section headers and .dynsym without loading
+ * the program: at most `max` of them go to `buf`. How many it holds (all
+ * copied if that is <= `max`, else none), 0 if the program has no such
+ * constant. */
+static size_t read_symbol(const char *path, const char *name, void *buf, size_t max) {
+  size_t name_len = strlen(name) + 1;
+  if (name_len > SYMBOL_MAX) {
+    return 0;
+  }
   FILE *f = fopen(path, "rb");
   if (!f) {
     return 0;
   }
-  unsigned stack = 0;
+  size_t got = 0;
   elf32_hdr_t eh;
   elf32_shdr_t dynsym = {0}, dynstr, sh;
   if (!read_at(f, 0, &eh, sizeof(eh)) || memcmp(eh.ident, "\x7f" "ELF", 4) != 0 ||
@@ -634,26 +641,42 @@ static unsigned declared_stack(const char *path) {
   }
   for (Elf32_Word at = 0; at + sizeof(elf32_sym_t) <= dynsym.size; at += sizeof(elf32_sym_t)) {
     elf32_sym_t sym;
-    char name[sizeof(STACK_SYMBOL)];
+    char found[SYMBOL_MAX];
     if (!read_at(f, dynsym.offset + at, &sym, sizeof(sym))) {
       break;
     }
-    if (sym.size != sizeof(stack) || sym.shndx == 0 || sym.shndx >= eh.shnum || sym.name >= dynstr.size ||
-        !read_at(f, dynstr.offset + sym.name, name, sizeof(name)) || memcmp(name, STACK_SYMBOL, sizeof(name)) != 0) {
+    if (sym.size == 0 || sym.shndx == 0 || sym.shndx >= eh.shnum || sym.name >= dynstr.size ||
+        !read_at(f, dynstr.offset + sym.name, found, name_len) || memcmp(found, name, name_len) != 0) {
       continue;
     }
     /* the constant's bytes: its section's file offset + its place in it */
-    if (read_at(f, eh.shoff + sym.shndx * sizeof(sh), &sh, sizeof(sh)) && sym.value >= sh.addr &&
-        sym.value - sh.addr + sizeof(stack) <= sh.size) {
-      if (!read_at(f, sh.offset + (sym.value - sh.addr), &stack, sizeof(stack))) {
-        stack = 0;
-      }
+    if (sym.size <= max && read_at(f, eh.shoff + sym.shndx * sizeof(sh), &sh, sizeof(sh)) &&
+        sym.value >= sh.addr && sym.value - sh.addr + sym.size <= sh.size &&
+        read_at(f, sh.offset + (sym.value - sh.addr), buf, sym.size)) {
+      got = sym.size;
     }
     break;
   }
 done:
   fclose(f);
-  return stack;
+  return got;
+}
+
+/* The stack size the program at `path` declares with MACJR_STACK(): read
+ * before the program is loaded, since its task (and stack) comes first.
+ * 0 if it declares none. */
+static unsigned declared_stack(const char *path) {
+  unsigned stack;
+  return read_symbol(path, STACK_SYMBOL, &stack, sizeof(stack)) == sizeof(stack) ? stack : 0;
+}
+
+size_t exec_params(const char *path, char *buf, size_t len) {
+  if (len == 0) {
+    return 0;
+  }
+  size_t got = read_symbol(path, PARAMS_SYMBOL, buf, len - 1);
+  buf[got] = '\0'; /* the constant's own NUL, or the end of a truncated one */
+  return strlen(buf);
 }
 
 /* Symbols for programs: ours first, then the loader's tables. */
@@ -1192,6 +1215,17 @@ void exec_launch(macjr_tty_t *tty, const char *path) {
 void exec_launch_with(macjr_tty_t *tty, const char *path, const char *arg) {
   char *argv[] = {base_name(path), (char *)arg, NULL};
   launch(tty, path, NULL, 2, argv);
+}
+
+void exec_launch_args(macjr_tty_t *tty, const char *path, int argc, char *const args[]) {
+  char *argv[EXEC_ARGS_MAX + 2] = {base_name(path)};
+  if (argc > EXEC_ARGS_MAX) {
+    argc = EXEC_ARGS_MAX;
+  }
+  for (int i = 0; i < argc; i++) {
+    argv[i + 1] = args[i];
+  }
+  launch(tty, path, NULL, argc + 1, argv);
 }
 
 void exec_launch_main(macjr_tty_t *tty, const char *name, macjr_main_t entry) {

@@ -67,6 +67,34 @@ typedef int (*macjr_main_t)(int argc, char *argv[], macjr_tty_t *tty);
 #define MACJR_STACK(bytes) \
   __attribute__((visibility("default"))) const unsigned macjr_stack_size = (bytes)
 
+/* The parameters a program offers when the navigator starts it (В↑ on its
+ * ELF), declared once at file level, one choice per line:
+ *
+ *   MACJR_PARAMS("-r\tRandom palette\n"
+ *                "-m\tMonochrome\n"
+ *                "-s <seed=3>\tSeed");
+ *
+ * A line is the arguments, split at spaces into argv[1], argv[2]...
+ * (a <...> word may hold spaces);
+ * after a tab, the label the list shows (without one, the arguments
+ * themselves). A word <name> asks for a value: a text input titled
+ * `name` (<name=text> puts `text` in it to start with), and what is typed
+ * there is one argument in the word's place. An empty line before the tab
+ * is a choice with no arguments ("\tDefaults").
+ *
+ * No MACJR_PARAMS (or an empty one): the program starts with no arguments,
+ * as always. One line: it starts with that line's arguments, asking for
+ * the values first. More: a list to pick one from. In an input ←ШГ is
+ * backspace; Cx in the list or in an input dismisses it, and the program
+ * doesn't start. A program started any other way (a
+ * file opened with it, sys_spawn()) gets just the arguments it is given.
+ * The firmware reads the text from the ELF file before it loads the
+ * program: it is the exported constant macjr_params. At most
+ * MACJR_PARAMS_MAX bytes, 16 lines, 8 arguments a line. */
+#define MACJR_PARAMS_MAX 512
+#define MACJR_PARAMS(text) \
+  __attribute__((visibility("default"))) const char macjr_params[] = text
+
 /* The firmware's built-in 8x16 font (bold ASCII + CP866), for programs that
  * draw text on the display HAL themselves: glyph c is macjr_font_builtin_8x16[c],
  * 16 rows of one byte, MSB = leftmost pixel. Draw a glyph at (x, y) with

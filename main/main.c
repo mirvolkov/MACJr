@@ -299,9 +299,12 @@ void app_main(void) {
   for (;;) {
     char path[64];
     const boot_builtin_t *builtin;
-    boot_select(tty, NULL, 0, path, sizeof(path), &builtin); /* no built-in programs now */
+    boot_args_t args;
+    boot_select(tty, NULL, 0, path, sizeof(path), &builtin, &args); /* no built-in programs now */
     if (builtin) {
       exec_launch_main(tty, builtin->name, builtin->main);
+    } else if (args.argc > 0) {
+      exec_launch_args(tty, path, args.argc, args.argv); /* parameters picked (MACJR_PARAMS) */
     } else if (is_script(path)) {
       exec_launch_with(tty, PYTHON_PATH, path);
     } else if (is_source(path)) {
