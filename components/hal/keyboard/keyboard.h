@@ -126,6 +126,7 @@ extern "C" {
 #define KEY_MK_F_BP     164 /* F and БП: start Wi-Fi */
 #define KEY_MK_F_ENTER  165 /* F and В↑ ("Alt+Enter"): file operations menu */
 #define KEY_MK_F_SP     166 /* F and С/П: the SD card as a USB drive */
+#define KEY_MK_F_NEG    167 /* F and /-/: firmware selector (MacJr / SDR) */
 
 /* Chords belong to the system: programs get them too, and skip them. */
 #define KBD_IS_CHORD(code) ((code) >= KEY_MK_F_K)

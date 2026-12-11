@@ -13,6 +13,9 @@
  * Holding F alone (HELP_HOLD_MS) puts up a window with the F + key
  * chords over the screen, until F is let go or a key comes in.
  *
+ * FIRMWARE_KEY puts up the firmware selector: MacJr or SDR, each in its
+ * own flash slot; choosing one restarts the board into it.
+ *
  * Every line fits a 40-column screen; the page takes the tty's size.
  */
 #include "monitor.h"
@@ -442,8 +445,10 @@ static void notice_set(notice_t *n, const char *title, const char *text, const c
   macjr_display_flush(s_mon);
 }
 
-/* Put the window up; false if a screen can't be copied (nothing shown). */
-static bool notice_open(notice_t *n, const char *title, const char *text, const char *fg) {
+/* Put an empty `w` x `h` window's place up (the screen under it copied to
+ * the monitor's tty, which comes to the front); false if a screen can't be
+ * copied (nothing shown). The caller draws the window. */
+static bool overlay_open(notice_t *n, int w, int h) {
   n->was_open = s_open;
   if (n->was_open) {
     n->saved = macjr_tty_save_screen(s_mon); /* the page, put back after */
@@ -459,7 +464,15 @@ static bool notice_open(notice_t *n, const char *title, const char *text, const 
     n->saved = NULL;
     s_open = true;
   }
-  macjr_tty_window_center(s_mon, &n->win, NOTICE_W, NOTICE_H);
+  macjr_tty_window_center(s_mon, &n->win, w, h);
+  return true;
+}
+
+/* Put the window up; false if a screen can't be copied (nothing shown). */
+static bool notice_open(notice_t *n, const char *title, const char *text, const char *fg) {
+  if (!overlay_open(n, NOTICE_W, NOTICE_H)) {
+    return false;
+  }
   notice_set(n, title, text, fg);
   if (!n->was_open) {
     macjr_tty_set_front(s_mon);
@@ -566,6 +579,112 @@ void monitor_set_wifi_cb(monitor_wifi_cb_t cb) {
   s_wifi_cb = cb;
 }
 
+/* ---- FIRMWARE_KEY: the firmware selector ------------------------------ */
+
+#define FW_MAX 4
+#define FW_W   30 /* frame included */
+
+static monitor_fw_list_cb_t s_fw_list;
+static monitor_fw_boot_cb_t s_fw_boot;
+
+void monitor_set_firmware_cb(monitor_fw_list_cb_t list, monitor_fw_boot_cb_t boot) {
+  s_fw_list = list;
+  s_fw_boot = boot;
+}
+
+/* The list, `sel` marked, and the keys under it. */
+static void firmware_draw(notice_t *n, const monitor_fw_t *fw, int count, int sel) {
+  char line[48]; /* cut to the window by macjr_tty_window_text */
+  macjr_tty_window_draw(s_mon, &n->win, "Boot firmware");
+  for (int i = 0; i < count; i++) {
+    snprintf(line, sizeof(line), "%c%d %-6s %-10.10s %s", i == sel ? '>' : ' ', i + 1, fw[i].name,
+             fw[i].present ? fw[i].version : "(empty)", fw[i].running ? "runs" : "");
+    macjr_tty_window_text(s_mon, &n->win, i, i == sel ? "93" : fw[i].present ? "97" : "37", false, line);
+  }
+  /* CP866: В↑ is drawn \x82^ (no arrows in the font) */
+  macjr_tty_window_text(s_mon, &n->win, count + 1, "37", true, "\x82^ boot   Cx close");
+  macjr_display_flush(s_mon);
+}
+
+/* The next present firmware from `sel` in direction `dir`, or `sel`. */
+static int firmware_step(const monitor_fw_t *fw, int count, int sel, int dir) {
+  for (int i = sel + dir; i >= 0 && i < count; i += dir) {
+    if (fw[i].present) {
+      return i;
+    }
+  }
+  return sel;
+}
+
+static void choose_firmware(int fd) {
+  monitor_fw_t fw[FW_MAX];
+  int count = (s_fw_list && s_fw_boot) ? s_fw_list(fw, FW_MAX) : 0;
+  if (count <= 0) {
+    return;
+  }
+  int sel = 0;
+  for (int i = 0; i < count; i++) {
+    if (fw[i].running) {
+      sel = i;
+    }
+  }
+  notice_t n;
+  if (!overlay_open(&n, FW_W, count + 4)) { /* the list, a blank line, the keys */
+    return;
+  }
+  firmware_draw(&n, fw, count, sel);
+  if (!n.was_open) {
+    macjr_tty_set_front(s_mon);
+  }
+  int chosen = -1;
+  for (;;) {
+    uint8_t key;
+    if (read(fd, &key, 1) != 1) {
+      vTaskDelay(pdMS_TO_TICKS(POLL_MS));
+      continue;
+    }
+    if (key == KEY_ESC || key == FIRMWARE_KEY) {
+      break;
+    } else if (key == KEY_MK_ENTER) {
+      chosen = sel;
+      break;
+    } else if (key == SCREENSHOT_KEY) {
+      take_screenshot();
+      continue;
+    }
+    int to = sel;
+    if (key == KEY_MK_P_TO_X || key == KEY_MK_X_TO_P) {
+      to = firmware_step(fw, count, sel, key == KEY_MK_P_TO_X ? -1 : 1);
+    } else {
+      static const uint8_t digits[] = {KEY_MK_1, KEY_MK_2, KEY_MK_3, KEY_MK_4};
+      for (int i = 0; i < count && i < FW_MAX; i++) {
+        if (key == digits[i] && fw[i].present) {
+          to = i;
+        }
+      }
+    }
+    if (to != sel) {
+      sel = to;
+      firmware_draw(&n, fw, count, sel);
+    }
+  }
+  if (chosen < 0 || fw[chosen].running) {
+    notice_close(&n);
+    return;
+  }
+  char text[32];
+  snprintf(text, sizeof(text), "Restarting into %s...", fw[chosen].name);
+  notice_close(&n);
+  notice_t r;
+  bool shown = notice_open(&r, "Boot firmware", text, "97");
+  vTaskDelay(pdMS_TO_TICKS(NOTICE_MS / 2));
+  esp_err_t err = s_fw_boot(chosen); /* returns only on failure */
+  if (shown) {
+    notice_close(&r);
+  }
+  notice("Cannot boot it", esp_err_to_name(err), "93");
+}
+
 void monitor_set_enabled(bool on) {
   s_enabled = on;
 }
@@ -590,6 +709,7 @@ static const char *const s_help_lines[] = {
     "\x81\x8F    Wi-Fi on/off",
     "\x82^    file menu *",
     "\x91/\x8F   SD card as USB drive *",
+    "/-/   boot MacJr / SDR",
 };
 #define HELP_LINES ((int)(sizeof(s_help_lines) / sizeof(s_help_lines[0])))
 
@@ -670,6 +790,8 @@ static void monitor_task(void *arg) {
       toggle_usb_host();
     } else if (key == WIFI_KEY) {
       toggle_wifi();
+    } else if (key == FIRMWARE_KEY) {
+      choose_firmware(fd);
     }
   }
 }

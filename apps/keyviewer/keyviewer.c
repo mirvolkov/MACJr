@@ -64,7 +64,7 @@ static const kv_key_t s_keys[4][8] = {
    {".", 145}, {"/-/", 146}, {"\x82\x8F", 141}, {"Cx", RAW_CX}},
 };
 
-/* What the system does with each chord (KEY_MK_F_K..KEY_MK_F_SP). */
+/* What the system does with each chord (KEY_MK_F_K..KEY_MK_F_NEG). */
 static const struct {
   unsigned code, a, b;
   const char *what;
@@ -76,6 +76,7 @@ static const struct {
   {KEY_MK_F_BP, KEY_MK_F, KEY_MK_BP, "start Wi-Fi"},
   {KEY_MK_F_ENTER, KEY_MK_F, KEY_MK_ENTER, "file operations"},
   {KEY_MK_F_SP, KEY_MK_F, KEY_MK_SP, "SD card as USB drive"},
+  {KEY_MK_F_NEG, KEY_MK_F, KEY_MK_NEG, "boot MacJr / SDR"},
 };
 
 /* Connector pin -> expander pin, as wired (s_rows/s_cols in keyboard.c). */

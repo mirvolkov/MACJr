@@ -289,6 +289,7 @@ void app_main(void) {
   start_monitor(tty, display);
   monitor_set_wifi_cb(wifi_toggle); /* F+БП toggles Wi-Fi, with a notice */
   monitor_set_procs_cb(monitor_procs); /* the process tree on its page */
+  monitor_set_firmware_cb(ota_firmwares, ota_boot_firmware); /* F+/-/: MacJr or SDR */
   if (netupd_rejoin()) {
     wifi_toggle(); /* restarted by a network update: back on Wi-Fi, confirm there */
   } else {

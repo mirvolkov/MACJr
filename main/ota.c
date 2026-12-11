@@ -9,6 +9,15 @@
  * firmwares too (the esp-sdr branch). esp_ota_end() then checks the
  * image's SHA-256. Writing goes to the slot that does not run, so a power
  * cut at any point leaves the running firmware as it was.
+ *
+ * A third slot, sdr (ota_2), holds the esp-sdr branch's firmware, which
+ * needs more SRAM than MacJr can give. Updates never go there: the slot
+ * for one is "the MacJr slot that doesn't run". F + /-/ (the monitor's
+ * FIRMWARE_KEY) boots MacJr or SDR. The choice is a plain
+ * esp_ota_set_boot_partition(), so it sticks over resets: the firmware
+ * that comes up confirms itself (ota_confirm) like after an update. To
+ * know which MacJr slot to go back to from SDR, MacJr notes the slot it
+ * runs from in NVS ("home").
  */
 #include "ota.h"
 
@@ -24,6 +33,8 @@
 #include "esp_log.h"
 #include "esp_ota_ops.h"
 #include "esp_system.h"
+#include "nvs.h"
+#include "nvs_flash.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
@@ -34,6 +45,76 @@ static const char *TAG = "ota";
 #define OTA_CHUNK      4096
 #define OTA_BACK_KEY   KEY_MK_VO /* В/О held at power-up: previous firmware */
 #define OTA_RESTART_MS 1500      /* to read the last line before the reset */
+#define OTA_NVS_NS     "ota"
+#define OTA_NVS_HOME   "home"    /* u8: the subtype of the MacJr slot last run */
+
+static const esp_partition_t *slot_of(esp_partition_subtype_t sub) {
+  return esp_partition_find_first(ESP_PARTITION_TYPE_APP, sub, NULL);
+}
+
+static bool is_macjr_slot(const esp_partition_t *p) {
+  return p && (p->subtype == ESP_PARTITION_SUBTYPE_APP_OTA_0 || p->subtype == ESP_PARTITION_SUBTYPE_APP_OTA_1);
+}
+
+static bool has_firmware(const esp_partition_t *p, esp_app_desc_t *desc) {
+  esp_app_desc_t d;
+  return p && esp_ota_get_partition_description(p, desc ? desc : &d) == ESP_OK;
+}
+
+/* MacJr's slot (ota_0 or ota_1) the last time it ran, from NVS; 0 if unknown. */
+static uint8_t home_read(void) {
+  nvs_handle_t h;
+  uint8_t sub = 0;
+  if (nvs_flash_init() == ESP_OK && nvs_open(OTA_NVS_NS, NVS_READONLY, &h) == ESP_OK) {
+    nvs_get_u8(h, OTA_NVS_HOME, &sub);
+    nvs_close(h);
+  }
+  return sub;
+}
+
+/* Note the MacJr slot that runs (written only when it changes). */
+static void home_note(void) {
+  const esp_partition_t *run = esp_ota_get_running_partition();
+  nvs_handle_t h;
+  if (!is_macjr_slot(run) || home_read() == run->subtype) {
+    return;
+  }
+  if (nvs_open(OTA_NVS_NS, NVS_READWRITE, &h) == ESP_OK) {
+    if (nvs_set_u8(h, OTA_NVS_HOME, run->subtype) == ESP_OK) {
+      nvs_commit(h);
+    }
+    nvs_close(h);
+  }
+}
+
+/* The MacJr slot: the running one, else the one MacJr last ran from,
+ * else the first that holds a firmware. NULL if none does. */
+static const esp_partition_t *home_slot(void) {
+  const esp_partition_t *run = esp_ota_get_running_partition();
+  if (is_macjr_slot(run)) {
+    return run;
+  }
+  uint8_t sub = home_read();
+  const esp_partition_t *p = NULL;
+  if (sub == ESP_PARTITION_SUBTYPE_APP_OTA_0 || sub == ESP_PARTITION_SUBTYPE_APP_OTA_1) {
+    p = slot_of(sub);
+  }
+  if (has_firmware(p, NULL)) {
+    return p;
+  }
+  p = slot_of(ESP_PARTITION_SUBTYPE_APP_OTA_0);
+  if (has_firmware(p, NULL)) {
+    return p;
+  }
+  p = slot_of(ESP_PARTITION_SUBTYPE_APP_OTA_1);
+  return has_firmware(p, NULL) ? p : NULL;
+}
+
+const esp_partition_t *ota_update_slot(void) {
+  const esp_partition_t *home = home_slot();
+  bool zero = !home || home->subtype == ESP_PARTITION_SUBTYPE_APP_OTA_1;
+  return slot_of(zero ? ESP_PARTITION_SUBTYPE_APP_OTA_0 : ESP_PARTITION_SUBTYPE_APP_OTA_1);
+}
 
 static const char *state_name(esp_ota_img_states_t st) {
   switch (st) {
@@ -53,11 +134,13 @@ void ota_boot(void) {
 
   esp_ota_get_state_partition(run, &st);
   ESP_LOGI(TAG, "running %s %s from %s (%s)", me->project_name, me->version, run->label, state_name(st));
+  home_note();
 
   if (!keyboard_key_down(OTA_BACK_KEY)) {
     return;
   }
-  const esp_partition_t *other = esp_ota_get_next_update_partition(NULL);
+  /* MacJr: its other slot; SDR: back to MacJr */
+  const esp_partition_t *other = is_macjr_slot(run) ? ota_update_slot() : home_slot();
   esp_app_desc_t desc;
   if (!other || esp_ota_get_partition_description(other, &desc) != ESP_OK) {
     ESP_LOGW(TAG, "В/О held, but there is no other firmware");
@@ -81,6 +164,46 @@ void ota_confirm(void) {
       ESP_LOGI(TAG, "firmware confirmed: no rollback");
     }
   }
+}
+
+/* ---- the firmware selector (F + /-/) ------------------------------------- */
+
+/* 0: MacJr, 1: SDR */
+static const esp_partition_t *fw_slot(int i) {
+  return i == 0 ? home_slot() : i == 1 ? slot_of(ESP_PARTITION_SUBTYPE_APP_OTA_2) : NULL;
+}
+
+int ota_firmwares(monitor_fw_t *out, int max) {
+  static const char *const names[] = {"MacJr", "SDR"};
+  const esp_partition_t *run = esp_ota_get_running_partition();
+  int n = 0;
+
+  for (int i = 0; i < 2 && n < max; i++, n++) {
+    const esp_partition_t *p = fw_slot(i);
+    esp_app_desc_t desc;
+    memset(&out[n], 0, sizeof(out[n]));
+    snprintf(out[n].name, sizeof(out[n].name), "%s", names[i]);
+    out[n].present = has_firmware(p, &desc);
+    if (out[n].present) {
+      snprintf(out[n].version, sizeof(out[n].version), "%.23s", desc.version);
+    }
+    out[n].running = p && run && p->address == run->address;
+  }
+  return n;
+}
+
+esp_err_t ota_boot_firmware(int i) {
+  const esp_partition_t *p = fw_slot(i);
+  if (!has_firmware(p, NULL)) {
+    return ESP_ERR_NOT_FOUND;
+  }
+  esp_err_t err = esp_ota_set_boot_partition(p); /* checks the image first */
+  if (err != ESP_OK) {
+    return err;
+  }
+  ESP_LOGW(TAG, "booting %s from now on", p->label);
+  esp_restart();
+  return ESP_OK; /* not reached */
 }
 
 /* ---- the update from the SD card ---------------------------------------- */
@@ -176,7 +299,7 @@ void ota_from_card(macjr_tty_t *tty) {
     return;
   }
 
-  const esp_partition_t *slot = esp_ota_get_next_update_partition(NULL);
+  const esp_partition_t *slot = ota_update_slot();
   say(" %.31s -> %.31s", me->version, desc.version);
   if (!slot || (size_t) sb.st_size > slot->size) {
     fclose(f);

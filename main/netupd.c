@@ -32,6 +32,7 @@
 #include "esp_attr.h"
 #include "esp_timer.h"
 #include "exec.h"
+#include "ota.h"
 
 static const char *TAG = "netupd";
 
@@ -194,7 +195,7 @@ static esp_err_t ota_put(httpd_req_t *req) {
   if (!authorized(req)) {
     return ESP_OK;
   }
-  const esp_partition_t *slot = esp_ota_get_next_update_partition(NULL);
+  const esp_partition_t *slot = ota_update_slot(); /* never sdr */
   const esp_app_desc_t *me = esp_app_get_description();
   size_t total = req->content_len;
   const size_t head = sizeof(esp_image_header_t) + sizeof(esp_image_segment_header_t) + sizeof(esp_app_desc_t);

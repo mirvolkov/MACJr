@@ -33,6 +33,13 @@ extern "C" {
  * monitor_set_wifi_cb (the radio/db policy lives there, not here). */
 #define WIFI_KEY KEY_MK_F_BP
 
+/* Key that picks the firmware to boot: MK-52 F and /-/ together. A window
+ * lists the firmwares (MacJr, SDR) with the running one marked; П→x / x→П
+ * or the digits choose, В↑ restarts into the chosen one, Cx closes it.
+ * The choice sticks over resets until another is made. The firmwares and
+ * the switch come from the firmware (monitor_set_firmware_cb). */
+#define FIRMWARE_KEY KEY_MK_F_NEG
+
 /* Start the monitor task. `tty` is the programs' tty, `own` a second one
  * on the same display that only the monitor draws on. From then on
  * MONITOR_KEY, pressed at any time, brings `own` to the front with CPU
@@ -73,6 +80,21 @@ bool monitor_is_open(void);
  * with the result. Without a callback set, WIFI_KEY does nothing. */
 typedef bool (*monitor_wifi_cb_t)(void);
 void monitor_set_wifi_cb(monitor_wifi_cb_t cb);
+
+/* The firmwares FIRMWARE_KEY offers, as the firmware lists them (its
+ * flash slots): the list callback fills at most `max` and returns how
+ * many; `present` false for an empty slot (shown, not choosable). The boot
+ * callback makes number `i` the one that boots and restarts into it; it
+ * returns only on failure, with the reason. Without callbacks the key
+ * does nothing. */
+typedef struct {
+  char name[8];
+  char version[24];
+  bool present, running;
+} monitor_fw_t;
+typedef int (*monitor_fw_list_cb_t)(monitor_fw_t *out, int max);
+typedef esp_err_t (*monitor_fw_boot_cb_t)(int i);
+void monitor_set_firmware_cb(monitor_fw_list_cb_t list, monitor_fw_boot_cb_t boot);
 
 /* The processes for the page's tree, as the firmware lists them (it owns
  * the process table: exec): pid, parent pid (0 = the kernel), state ('R'
