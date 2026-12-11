@@ -1,11 +1,11 @@
 /*
- * NOISETX.ELF -- wideband white-noise transmitter on the ESP32-S3 Wi-Fi
+ * ESPSDR_NOISETX.ELF -- wideband white-noise transmitter on the ESP32-S3 Wi-Fi
  * radio (components/hal/espsdr, raw I/Q playback). A buffer of random I/Q
  * samples looped at 40 or 80 Msps fills the whole native bandwidth with
  * noise, centered on a 2.4 GHz channel -- a signal to measure the real
  * occupied width of with an external SDR.
  *
- *   ═════════[espsdr noise transmitter]══════════
+ *   ═══════════[Noise transmitter]══════════════  (macjr_tty_header)
  *
  *   TX        ON                   (green ON / red OFF)
  *
@@ -47,7 +47,7 @@
 #define ROW_POWER 8
 #define ROW_MSG   10
 #define ROW_STEP  11 /* last espsdr bring-up step (debug trace) */
-#define ROW_HINT  13 /* two rows */
+#define ROW_HINT  (macjr_tty_rows(s_tty) - 1) /* the two bottom rows */
 
 #define KEY_CHAN_UP   KEY_MK_PLUS   /* +  */
 #define KEY_CHAN_DOWN KEY_MK_MINUS  /* −  */
@@ -91,8 +91,9 @@ static void draw(void) {
   line(ROW_SPAN, "\x1b[96mSpan      \x1b[97m%u - %u MHz", c - half, c + half);
   line(ROW_POWER, "\x1b[96mPower     \x1b[97mbackoff %u.%u dB", s_backoff / 4, (s_backoff % 4) * 25 / 10);
   line(ROW_MSG, "\x1b[91m%s", s_msg ? s_msg : "");
-  line(ROW_HINT, "\x1b[90m +/- channel  \x1b[0m\x1b[90mВ\x18 rate  П\x1ax x\x1aП power");
-  line(ROW_HINT + 1, "\x1b[90m С/П transmit   Cx exit");
+  /* CP866: В↑ П→x x→П С/П (no arrows in the font) */
+  line(ROW_HINT, "\x1b[90m +/- channel  \x82^ rate  \x8Fx/x\x8F power");
+  line(ROW_HINT + 1, "\x1b[90m \x91/\x8F transmit   Cx exit");
   out("\x1b[0m");
   macjr_display_flush(s_tty);
 }
@@ -136,8 +137,8 @@ static void toggle_tx(void) {
 
 int main(int argc, char *argv[], macjr_tty_t *tty) {
   s_tty = tty;
-  out("\x1b[2J\x1b[96m\x1b[1;1H"
-      "\xdb\xdb\xdb\xdb\xdb\xdb\xdb\xdb\xdb[espsdr noise tx]\xdb\xdb\xdb\xdb\xdb\xdb\xdb\xdb\xdb\xdb");
+  out("\x1b[0m\x1b[2J\x1b[?25l");
+  macjr_tty_header(s_tty, "Noise transmitter");
   macjr_display_flush(s_tty);
 
   /* Open the radio before the 64 KB buffer so they don't fight over RAM.
