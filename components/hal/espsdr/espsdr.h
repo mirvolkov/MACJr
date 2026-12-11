@@ -96,8 +96,20 @@ esp_err_t espsdr_tx_load(const uint32_t *samples, size_t n);
  * argument in 1/4 dB, not a calibrated output power. A short CW burst is
  * sent while the PA is prepared. The receiver is parked meanwhile. */
 esp_err_t espsdr_tx_start(unsigned channel, uint32_t rate_hz, unsigned backoff_qdb);
+/* The same at any LO the PLL reaches, 1.84..2.79 GHz (ESPSDR_RX_MIN_HZ..
+ * MAX_HZ), on its ~458 Hz grid (~381 Hz below 2.21 GHz, the 5/6 mode):
+ * the PA is prepared on the nearest channel, then the PLL is retuned with
+ * the loop paused (~15 ms). Experimental: off 2.4 GHz the RF filters and
+ * the PA lose power, and nominal frequencies carry the crystal's error. */
+esp_err_t espsdr_tx_start_hz(uint32_t lo_hz, uint32_t rate_hz, unsigned backoff_qdb);
+/* The LO espsdr_tx_start_hz() really gets for `hz`, or 0 out of range. */
+uint32_t espsdr_tx_lo_grid(uint32_t hz);
 /* Stop playback. The receiver is set up again on its next use. */
 esp_err_t espsdr_tx_stop(void);
+/* Keying while running: pause (false) or resume (true) the loop without
+ * the PA preparation espsdr_tx_start() does, in microseconds. Paused, the
+ * DAC idles and only the LO leakage at the channel centre stays. */
+esp_err_t espsdr_tx_key(bool on);
 bool espsdr_tx_running(void);
 
 #ifdef __cplusplus

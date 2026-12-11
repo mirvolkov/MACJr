@@ -30,3 +30,6 @@ void espsdr_phy_down(void);
 /* espsdr_rx.c */
 esp_err_t espsdr_rx_setup(void);  /* full receive configuration with a retune */
 void espsdr_rx_release(void);     /* park, hand gain stages and PLL back */
+/* Tune the RF PLL to `hz` (the 5/6 mode below 2.21 GHz) and keep it owned
+ * by software, for the transmitter; espsdr_rx_release() gives it back. */
+esp_err_t espsdr_pll_set(uint32_t hz);

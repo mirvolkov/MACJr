@@ -38,6 +38,8 @@ extern void set_chanfreq(unsigned, unsigned);
 static uint32_t s_owner_idle; /* bank-select register with our bits clear */
 static size_t s_loaded;
 static bool s_running;
+static bool s_pll;         /* the PLL tuned off the channel grid by us */
+static uint32_t s_control; /* TX_PLAY_REG word of the running loop, play bit clear */
 
 static void tx_off(void) {
   REG_WRITE(TX_PLAY_REG, 0);
@@ -165,7 +167,38 @@ esp_err_t espsdr_tx_start(unsigned channel, uint32_t rate_hz, unsigned backoff_q
   espsdr_trace("tx play");
   REG_WRITE(TX_PLAY_REG, control | BIT(31));
   espsdr_fence();
+  s_control = control;
   s_running = true;
+  return ESP_OK;
+}
+
+esp_err_t espsdr_tx_start_hz(uint32_t lo_hz, uint32_t rate_hz, unsigned backoff_qdb) {
+  if (s_running || !s_loaded) {
+    return ESP_ERR_INVALID_STATE;
+  }
+  if (!espsdr_tx_lo_grid(lo_hz)) {
+    return ESP_ERR_INVALID_ARG;
+  }
+  /* The PA is prepared on the nearest channel, as for a channel start;
+   * then the PLL moves (the receiver's tuning: sigma-delta word and a VCO
+   * capacitor scan, ~15 ms) with the loop paused, so only the LO leakage
+   * sweeps meanwhile. */
+  int ch = ((int)(lo_hz / 1000000u) - 2412 + 2) / 5 + 1;
+  ch = ch < 1 ? 1 : ch > 13 ? 13 : ch;
+  esp_err_t err = espsdr_tx_start((unsigned)ch, rate_hz, backoff_qdb);
+  if (err != ESP_OK) {
+    return err;
+  }
+  REG_WRITE(TX_PLAY_REG, s_control);
+  espsdr_fence();
+  espsdr_trace("tx pll tune");
+  s_pll = true;
+  if (espsdr_pll_set(lo_hz) != ESP_OK) {
+    espsdr_tx_stop();
+    return ESP_FAIL;
+  }
+  REG_WRITE(TX_PLAY_REG, s_control | BIT(31));
+  espsdr_fence();
   return ESP_OK;
 }
 
@@ -175,7 +208,22 @@ esp_err_t espsdr_tx_stop(void) {
   }
   tx_off();
   s_running = false;
+  if (s_pll) { /* the PLL back to the PHY in normal conversion */
+    espsdr_rx_release();
+    s_pll = false;
+  }
   return ESP_OK; /* the receiver comes back on its next use */
+}
+
+esp_err_t espsdr_tx_key(bool on) {
+  if (!s_running) {
+    return ESP_ERR_INVALID_STATE;
+  }
+  /* Only the play bit: the PA, the clocks and the bank stay as
+   * espsdr_tx_start() left them, so this takes microseconds. */
+  REG_WRITE(TX_PLAY_REG, on ? s_control | BIT(31) : s_control);
+  espsdr_fence();
+  return ESP_OK;
 }
 
 bool espsdr_tx_running(void) { return s_running; }

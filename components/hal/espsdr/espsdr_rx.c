@@ -318,6 +318,22 @@ void espsdr_rx_release(void) {
   rx.pll_owned = false;
 }
 
+uint32_t espsdr_tx_lo_grid(uint32_t hz) {
+  struct esp32s3_lo_plan plan;
+  return esp32s3_plan_lo(hz, ESP32S3_LO_AUTO, &plan) ? plan.lo_hz : 0;
+}
+
+esp_err_t espsdr_pll_set(uint32_t hz) {
+  rx.ready = false; /* the receiver retunes on its next use */
+  if (!tune_pll(hz)) {
+    return ESP_FAIL;
+  }
+  uint8_t mode = rx.lo_mode == ESP32S3_LO_5_6 ? ESP32S3_CKGEN_5_6_BIT : 0;
+  analog_write_bits(ESP32S3_CKGEN_BLOCK, ESP32S3_CKGEN_REG, ESP32S3_CKGEN_5_6_BIT, mode);
+  esp_rom_delay_us(3000);
+  return (analog_read(ESP32S3_CKGEN_BLOCK, ESP32S3_CKGEN_REG) & ESP32S3_CKGEN_5_6_BIT) == mode ? ESP_OK : ESP_FAIL;
+}
+
 /* Applies a settings change; on failure restores the previous settings. */
 static esp_err_t apply(typeof(settings) previous) {
   if (espsdr_tx_running()) {
