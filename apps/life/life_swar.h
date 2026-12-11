@@ -16,7 +16,19 @@
 #define LIFE_WW (LIFE_GW / 32)      /* words per row (10)           */
 #define LIFE_WORDS (LIFE_GH * LIFE_WW)
 
-/* Advance one generation: cur -> nxt (each LIFE_WORDS words, distinct). */
-void life_step(const uint32_t *cur, uint32_t *nxt);
+/*
+ * A Life-like (2-state, outer-totalistic) rule, given as birth/survival
+ * neighbour-count sets: bit n (n in 0..8) set means "n live neighbours".
+ * `born` applies to a dead cell, `surv` to a live one. Conway's B3/S23 is
+ * born = 1<<3, surv = (1<<2)|(1<<3). Any such rule runs on the same engine --
+ * only this pair of masks changes (Life without Death, Seeds, Maze, ...).
+ */
+typedef struct {
+    uint16_t born;   /* birth    neighbour-count set, bits 0..8 */
+    uint16_t surv;   /* survival neighbour-count set, bits 0..8 */
+} life_rule_t;
+
+/* Advance one generation under `rule`: cur -> nxt (each LIFE_WORDS, distinct). */
+void life_step(const uint32_t *cur, uint32_t *nxt, const life_rule_t *rule);
 
 #endif

@@ -317,6 +317,10 @@ static int fail(const char *msg, const char *detail) {
     return 1;
 }
 
+/* Launched directly (В↑ on the ELF), ask for a path; opening a WAV file on
+ * the player passes it straight through and skips this. */
+MACJR_PARAMS("<WAV file=/sdcard/>");
+
 int main(int argc, char *argv[], macjr_tty_t *tty) {
     s_tty = tty;
     if (argc < 2 || !argv[1] || !argv[1][0]) {

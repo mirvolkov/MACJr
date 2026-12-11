@@ -157,6 +157,10 @@ static void wait_esc(void) {
 }
 
 /* Show the picture until Cx, then return to the navigator. */
+/* Launched directly (В↑ on the ELF), ask for a path; opening an image on the
+ * viewer passes it straight through and skips this. */
+MACJR_PARAMS("<image=/sdcard/>");
+
 int main(int argc, char *argv[], macjr_tty_t *tty) {
   if (argc < 2 || !argv[1][0]) {
     const char *msg = "\x1b[2J\x1b[?25l\x1b[1;1H\x1b[91mIMAGEVIEWER: no file given\r\n";

@@ -40,6 +40,11 @@ else
   $(info         Run: cd apps/upython && make -f Makefile.embed)
 endif
 
+# Prebuilt programs from the esp-sdr branch that master can't build but must
+# stay in /bin: flash-apps rewrites the whole partition, so name them here to
+# carry them along as-is. Only the ones actually present in $(OUT) are sent.
+KEEP_ELFS := $(wildcard $(OUT)/ESPSDR_NOISETX.ELF $(OUT)/ESPSDR_SPECTROGRAM.ELF $(OUT)/ESPSDR_TX_CW.ELF)
+
 # Objects of program NAME (directory name in lower case)
 app_objs = $(patsubst %.c,$(OUT)/obj/%.o,$(wildcard $(call lower,$(1))/*.c))
 
@@ -196,7 +201,7 @@ $(OUT)/UPYTHON.ELF: $(UPHY_OBJS) $(EMBED_OBJS) $(LIBGCC) $(EXPORTS)
 #   make deploy HOST=192.168.1.50 [TOKEN=...]
 deploy: all
 	@test -n "$(HOST)" || { echo "usage: make deploy HOST=<board address> [TOKEN=...]"; exit 1; }
-	python3 tools/deploy.py $(HOST) $(ELFS) $(if $(TOKEN),--token $(TOKEN))
+	python3 tools/deploy.py $(HOST) $(ELFS) $(KEEP_ELFS) $(if $(TOKEN),--token $(TOKEN))
 
 # Over the USB cable: an image of the whole apps flash partition with every
 # program, written with esptool (replaces what the partition held). Needs
@@ -205,7 +210,7 @@ deploy: all
 ESPPY ?= $(HOME)/.espressif/tools/python/v6.0.1/venv/bin/python
 flash-apps: all
 	@test -n "$(PORT)" || { echo "usage: make flash-apps PORT=<serial port>"; exit 1; }
-	$(ESPPY) tools/flashapps.py --port $(PORT) $(ELFS)
+	$(ESPPY) tools/flashapps.py --port $(PORT) $(ELFS) $(KEEP_ELFS)
 
 install: all
 	@test -n "$(CARD)" || { echo "usage: make install CARD=/Volumes/<card>"; exit 1; }

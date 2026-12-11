@@ -565,6 +565,10 @@ static void layout(void)
         s_view_h = 3;
 }
 
+/* Launched directly (В↑ on the ELF), ask for a path; opening a text file on
+ * the viewer passes it straight through and skips this. */
+MACJR_PARAMS("<text file=/sdcard/>");
+
 int main(int argc, char *argv[], macjr_tty_t *tty)
 {
     char title[TITLE_MAX + 1];

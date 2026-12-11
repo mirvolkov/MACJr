@@ -7,9 +7,12 @@
  * XOR/AND full-adders that keep every cell's arithmetic inside its own bit
  * column, advancing 32 cells per word.
  *
- * Including the centre cell, the 3x3 sum S is 0..9 and the rule collapses to
- *   next = (S == 3) || (S == 4 && self)
- * (dead+3 -> born; live+2 -> S=3 survive; live+3 -> S=4 & self survive).
+ * Including the centre cell, the 3x3 sum S is 0..9, so S == neighbours + self.
+ * A dead cell (self=0) has S == its neighbour count n; a live cell (self=1)
+ * has S == n + 1. So from a rule's neighbour-count sets:
+ *   next = self ? surv has (S-1) : born has S
+ * We decode S into ten one-hot masks eq[0..9] and OR in the ones the rule
+ * selects -- any Life-like rule, no per-cell branching, still 32 cells/word.
  */
 #include "life_swar.h"
 
@@ -28,7 +31,8 @@
         (s1) = (_l & _c) | (_l & _r) | (_c & _r);    \
     } while (0)
 
-void life_step(const uint32_t *cur, uint32_t *nxt) {
+void life_step(const uint32_t *cur, uint32_t *nxt, const life_rule_t *rule) {
+    const uint16_t born = rule->born, surv = rule->surv;
     for (int y = 0; y < LIFE_GH; y++) {
         const uint32_t *M = cur + (size_t)y * LIFE_WW;
         const uint32_t *U = cur + (size_t)((y == 0 ? LIFE_GH : y) - 1) * LIFE_WW;     /* row above, wrap */
@@ -60,10 +64,26 @@ void life_step(const uint32_t *cur, uint32_t *nxt) {
             uint32_t S2 = p1 ^ q1 ^ c4;
             uint32_t S3 = (p1 & q1) | (p1 & c4) | (q1 & c4);
 
-            /* next = (S == 3) | (S == 4 & self) */
-            uint32_t eq3 = ~S3 & ~S2 &  S1 &  S0;   /* 0011 */
-            uint32_t eq4 = ~S3 &  S2 & ~S1 & ~S0;   /* 0100 */
-            N[x] = eq3 | (eq4 & mm);
+            /* decode S (0..9) into one-hot masks, then apply the rule */
+            uint32_t n0 = ~S0, n1 = ~S1, n2 = ~S2, n3 = ~S3;
+            uint32_t eq[10];
+            eq[0] = n3 & n2 & n1 & n0;               /* 0000 */
+            eq[1] = n3 & n2 & n1 & S0;               /* 0001 */
+            eq[2] = n3 & n2 & S1 & n0;               /* 0010 */
+            eq[3] = n3 & n2 & S1 & S0;               /* 0011 */
+            eq[4] = n3 & S2 & n1 & n0;               /* 0100 */
+            eq[5] = n3 & S2 & n1 & S0;               /* 0101 */
+            eq[6] = n3 & S2 & S1 & n0;               /* 0110 */
+            eq[7] = n3 & S2 & S1 & S0;               /* 0111 */
+            eq[8] = S3 & n2 & n1 & n0;               /* 1000 */
+            eq[9] = S3 & n2 & n1 & S0;               /* 1001 */
+
+            uint32_t bornm = 0, survm = 0;
+            for (int n = 0; n <= 8; n++) {
+                if (born & (1u << n)) bornm |= eq[n];       /* dead cell: S == n     */
+                if (surv & (1u << n)) survm |= eq[n + 1];   /* live cell: S == n + 1 */
+            }
+            N[x] = (bornm & ~mm) | (survm & mm);
         }
     }
 }

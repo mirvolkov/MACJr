@@ -1,15 +1,21 @@
 /*
- * LIFE.ELF -- Conway's Game of Life on a 320x240 panel, with a
+ * LIFE.ELF -- Life-like cellular automata on a 320x240 panel, with a
  * bit-parallel 32-bit SWAR engine (life_swar.c): one bit per cell, 32 cells
  * advanced per machine word. (Vector-unit and matrix-multiply backends were
  * tried too; this scalar SWAR one was fastest, so it is the keeper.)
+ *
+ * The rule is a parameter. Conway's B3/S23 settles to static "ash" from
+ * random soup; the others keep moving or growing. Pick one with a flag:
+ *   -conway (default)  -without-death  -maze  -seeds  -replicator  -daynight
  *
  * Each generation is packed into the HAL's 1-bpp mask and blitted in a single
  * call -- the panel maps bit=1 to the live colour, so no RGB buffer is needed.
  * Draws on the display HAL directly (like the PNG viewer and the SDR
  * spectrogram), not through the tty.
  *
- *   argv[1]  seed sparseness s: a 2^-s live fraction (1..6, default 3 -> 12.5%)
+ *   args     a rule flag (see above) and/or a seed sparseness s: a 2^-s live
+ *            fraction (1..6; each rule has its own default). In any order;
+ *            the navigator asks for them (MACJR_PARAMS).
  *
  * Controls (MK-52 keys):
  *   Cx    exit            В↑   reseed (random)
@@ -22,6 +28,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <unistd.h>
 
 #include "macjr.h"
@@ -42,10 +49,35 @@
 #define DELAY_DEF  33            /* ~30 generations/s */
 
 /* Seed density = 2^-sparse: each extra draw AND'd in halves the live fraction.
- * 1 -> 50%, 2 -> 25%, 3 -> 12.5% (default), ... */
+ * 1 -> 50%, 2 -> 25%, 3 -> 12.5%, ... Each rule picks its own default below. */
 #define SPARSE_MIN   1
 #define SPARSE_MAX   6
-#define SPARSE_DEF   3
+
+/* The Tier-1 menu. `born`/`surv` are neighbour-count sets (bit n = n live
+ * neighbours); def_sparse is the soup density that shows the rule off. */
+#define B(n) (1u << (n))
+typedef struct {
+    const char *flag;        /* matched against argv */
+    life_rule_t rule;
+    int         def_sparse;
+} named_rule_t;
+
+static const named_rule_t RULES[] = {
+    /* -conway        B3/S23          settles to ash (still lifes + blinkers) */
+    { "-conway",        { B(3),                         B(2) | B(3)                 }, 3 },
+    /* -without-death  B3/S012345678   cells never die: coral grows and crawls  */
+    { "-without-death", { B(3),                         0x1ffu                      }, 5 },
+    /* -maze           B3/S12345       grows persistent maze corridors          */
+    { "-maze",          { B(3),                         B(1)|B(2)|B(3)|B(4)|B(5)    }, 4 },
+    /* -seeds          B2/S            all die each gen, yet soup keeps exploding*/
+    { "-seeds",         { B(2),                         0                           }, 5 },
+    /* -replicator     B1357/S1357     every cell copies itself, fractally       */
+    { "-replicator",    { B(1)|B(3)|B(5)|B(7),          B(1)|B(3)|B(5)|B(7)         }, 4 },
+    /* -daynight       B3678/S34678    symmetric, lively, has gliders            */
+    { "-daynight",      { B(3)|B(6)|B(7)|B(8),          B(3)|B(4)|B(6)|B(7)|B(8)    }, 3 },
+};
+#undef B
+#define RULE_COUNT ((int)(sizeof(RULES) / sizeof(RULES[0])))
 
 static uint8_t *s_mask;          /* GH * ROW_BYTES */
 static uint8_t  s_rev[256];      /* bit-reverse of a byte */
@@ -112,6 +144,15 @@ static void draw(macjr_hal_display_t *d, const uint32_t *g) {
     }
 }
 
+/* One line per rule -> the navigator shows a pick list. Each rule starts at
+ * its own tuned density; the in-app x/div keys adjust it live. */
+MACJR_PARAMS("-conway\tConway  B3/S23  (ash)\n"
+             "-without-death\tLife without Death  (coral)\n"
+             "-maze\tMaze  B3/S12345\n"
+             "-seeds\tSeeds  B2/S  (explodes)\n"
+             "-replicator\tReplicator  B1357/S1357\n"
+             "-daynight\tDay & Night  B3678/S34678");
+
 int main(int argc, char *argv[], macjr_tty_t *tty) {
     macjr_hal_display_t *d = macjr_tty_display(tty);
     if (!d || !d->blit_1bpp_mask) {
@@ -122,12 +163,29 @@ int main(int argc, char *argv[], macjr_tty_t *tty) {
         return 1;
     }
 
-    int sparse = SPARSE_DEF;
-    if (argc > 1 && argv[1]) {
-        int v = atoi(argv[1]);
-        if (v >= SPARSE_MIN && v <= SPARSE_MAX) {
-            sparse = v;
+    /* Parse args in any order: a "-flag" picks the rule, a number the density.
+     * Rule defaults to Conway; sparseness to the chosen rule's def_sparse
+     * unless a number overrides it. */
+    const named_rule_t *sel = &RULES[0];
+    int sparse = -1;                         /* <0: not set, use rule default */
+    for (int i = 1; i < argc && argv[i]; i++) {
+        if (argv[i][0] == '-') {
+            for (int r = 0; r < RULE_COUNT; r++) {
+                if (strcmp(argv[i], RULES[r].flag) == 0) {
+                    sel = &RULES[r];
+                    break;
+                }
+            }
+        } else {
+            int v = atoi(argv[i]);
+            if (v >= SPARSE_MIN && v <= SPARSE_MAX) {
+                sparse = v;
+            }
         }
+    }
+    const life_rule_t *rule = &sel->rule;
+    if (sparse < 0) {
+        sparse = sel->def_sparse;
     }
 
     uint32_t *a = malloc(LIFE_WORDS * sizeof(uint32_t));
@@ -178,7 +236,7 @@ int main(int argc, char *argv[], macjr_tty_t *tty) {
                 break;
             case KEY_MK_STEP_FWD:               /* ШГ→: single step while paused */
                 if (paused) {
-                    life_step(cur, nxt);
+                    life_step(cur, nxt, rule);
                     uint32_t *t = cur; cur = nxt; nxt = t;
                     redraw = true;
                 }
@@ -210,7 +268,7 @@ int main(int argc, char *argv[], macjr_tty_t *tty) {
         }
 
         if (!paused) {
-            life_step(cur, nxt);
+            life_step(cur, nxt, rule);
             uint32_t *t = cur; cur = nxt; nxt = t;
             redraw = true;
         } else if (!redraw) {

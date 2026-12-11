@@ -7,6 +7,7 @@ OS:
 - stdio-based apps ls/cp/etc
 
 Extensions:
+- BLE
 - extend external port with SPI
 - sdcard in 4-bit SD/MMC mode (+ 2 pins wire requested)
 - UART DB9 output + pow inject + uart_set_line_inverse -> test radar, gps 
