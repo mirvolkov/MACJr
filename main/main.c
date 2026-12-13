@@ -45,6 +45,7 @@
 #include "monitor.h"
 #include "exec.h"
 #include "ttydev.h"
+#include "pipedev.h"
 #include "ir_rx.h"
 #include "ir_tx.h"
 #include "net.h"
@@ -246,6 +247,9 @@ void app_main(void) {
   }
   if (ttydev_init() != ESP_OK) { /* at boot, so /dev lists it before any program runs */
     ESP_LOGW(TAG, "ttydev_init failed: programs print to the serial console");
+  }
+  if (pipedev_init() != ESP_OK) { /* /dev/pipe: sys_pipe() */
+    ESP_LOGW(TAG, "pipedev_init failed: no pipes");
   }
 
   set_time_zone();

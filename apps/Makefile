@@ -186,8 +186,15 @@ $(OUT)/obj/upython/vm_xtensa.o: upython/vm_xtensa.S
 # open(), os and import from the card; modmacjr.c the macjr module.
 $(UPHY_OBJS): $(OUT)/obj/upython/%.o: upython/%.c $(EMBED_SENTINEL) ../sdk/include/macjr.h
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) -I upython -I $(EMBED_DIR) -I $(EMBED_DIR)/port \
+	$(CC) $(CFLAGS) -I upython -I $(EMBED_DIR) -I $(EMBED_DIR)/port -I $(OUT)/gen \
 	      -Wno-unused-function -c $< -o $@
+
+# The Python library built into the interpreter (upython/lib/*.py:
+# multiprocessing), as C strings for modfile.c's import.
+PYLIB := $(wildcard upython/lib/*.py)
+$(OUT)/gen/pylib.h: upython/pylib.py $(PYLIB)
+	python3 upython/pylib.py $@ $(PYLIB)
+$(OUT)/obj/upython/modfile.o: $(OUT)/gen/pylib.h
 
 $(OUT)/UPYTHON.ELF: $(UPHY_OBJS) $(EMBED_OBJS) $(LIBGCC) $(EXPORTS)
 	$(CC) $(LDFLAGS) $(filter %.o,$^) $(LDLIBS) -o $@
@@ -223,6 +230,8 @@ install-demo:
 	@test -n "$(CARD)" || { echo "usage: make install-demo CARD=/Volumes/<card>"; exit 1; }
 	mkdir -p "$(CARD)/PY"
 	cp upython/demo.py upython/bench.py upython/bench_np.py upython/numpy_test.py upython/on_time.py "$(CARD)/PY/"
+	mkdir -p "$(CARD)/PY/MP"
+	cp upython/mp/*.py "$(CARD)/PY/MP/" # pipes and multiprocessing tests
 	-command -v dot_clean >/dev/null && dot_clean -m "$(CARD)/PY"
 
 clean:

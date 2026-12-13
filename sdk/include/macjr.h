@@ -120,11 +120,20 @@ int sys_cpu(void);
 /* End the program now with exit code `status`, as if main() returned it. */
 void sys_exit(int status) __attribute__((noreturn));
 
+/* atexit(fn) (stdlib.h) works, and more than in C: the handlers run
+ * however the process ends -- main() returns, exit()/sys_exit(), a kill,
+ * F+Cx. Memory from malloc() isn't given back by the firmware when a
+ * program ends: a program that may be killed frees it in a handler. A
+ * handler of a process killed in the middle of a computation runs in the
+ * kernel's task, after the process's task is gone: it must only give
+ * back (free(), close()), never wait or print. At most 8. */
+
 /* Processes. A program runs as a process; it may start others, up to 4
  * processes in all. PIDs: the firmware's (the kernel, PID 0) children are
  * 1, 2, 3...; the children of process P are P * 10 + 1, P * 10 + 2...
- * (11, 12, 111). The newest process running is the active one: it gets
- * the keys, the others wait in sys_getkey(). A child draws on its
+ * (11, 12, 111). The newest process running (not counting those in the
+ * background, sys_spawn_ex()) is the active one: it gets the keys, the
+ * others wait in sys_getkey(). A child draws on its
  * parent's tty. Errors are negative errno values (errno itself isn't
  * available to programs). */
 
@@ -145,6 +154,51 @@ int sys_kill(int pid);
 /* The calling process's PID, and its parent's (0: the kernel). */
 int sys_getpid(void);
 int sys_getppid(void);
+
+/* sys_spawn() with options (`opts` NULL: none, the same as sys_spawn()).
+ *
+ * SYS_SPAWN_BG: the child runs in the background. It doesn't become the
+ * active process: the keys stay with the caller (a background process
+ * waits in sys_getkey() for as long as there is a process in the
+ * foreground; F and Cx kill the foreground one, and its children with it).
+ *
+ * fds: descriptors of the caller's handed over to the child: from now on
+ * they are the child's (closed when it ends), no longer the caller's, who
+ * must not close them. The numbers stay the same (descriptors are the
+ * whole system's), so the child is told them in its arguments. To keep an
+ * end of a pipe and give the child one too, hand it a sys_dup(). If the
+ * spawn fails they stay the caller's. */
+#define SYS_SPAWN_BG 1
+typedef struct {
+  unsigned flags; /* SYS_SPAWN_* */
+  int nfds;       /* how many in fds (at most 16) */
+  const int *fds;
+} sys_spawn_opts_t;
+int sys_spawn_ex(const char *path, int argc, char *argv[], const sys_spawn_opts_t *opts);
+
+/* sys_wait() that may not wait: with SYS_WNOHANG it returns 0 at once if
+ * child `pid` is still running. `pid` once it has ended (exit code in
+ * `*status`, its slot freed), -ECHILD if it isn't a child. */
+#define SYS_WNOHANG 1
+int sys_waitpid(int pid, int *status, int options);
+
+/* Pipes (/dev/pipe): a byte stream from one process to another. Makes a
+ * pipe and opens both its ends: fds[0] to read(), fds[1] to write().
+ * read() waits for bytes and gives what is there (at least one byte), 0
+ * at the end: once nothing is left and every write end is closed. write()
+ * waits for room until all is written; -1 (EPIPE) once every read end is
+ * closed. One write() of at most SYS_PIPE_BUF bytes is never mixed with
+ * another writer's. select() works on both ends; O_NONBLOCK (fcntl) too.
+ * 0, or -EMFILE (this process has 32 descriptors open), -ENFILE (too
+ * many pipes), -ENOMEM. */
+#define SYS_PIPE_BUF 2048
+int sys_pipe(int fds[2]);
+
+/* A second descriptor of the same end of a pipe (for sys_spawn_ex() to
+ * hand over): the new descriptor, -EBADF if `fd` isn't a pipe's end, or
+ * -EMFILE / -ENFILE as sys_pipe(). The pipe lasts until every
+ * descriptor of it is closed. */
+int sys_dup(int fd);
 
 #ifdef __cplusplus
 }

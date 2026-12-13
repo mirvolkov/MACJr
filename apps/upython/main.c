@@ -3,6 +3,13 @@
  *
  *   UPYTHON              REPL (the default)
  *   UPYTHON <file.py>    run the script, then exit
+ *   UPYTHON --mp <heap KB> <job>
+ *                        a multiprocessing child (lib/multiprocessing.py
+ *                        starts it): runs multiprocessing._child_main(),
+ *                        which reads the job from sys.argv; its result is
+ *                        the exit code. A heap of that size, no header, no
+ *                        wait for a key after a traceback (it runs in the
+ *                        background: the keys are its parent's).
  *
  * The bytecode VM runs its simple opcodes in Xtensa assembly (vm_xtensa.S),
  * always. Integers are arbitrary precision (MPZ): small ones in the
@@ -51,6 +58,8 @@
 #define STACK_LIMIT   (12 * 1024)  /* of the 16 KB EXEC_STACK_SIZE; the rest is headroom */
 
 static macjr_tty_t *s_tty;
+static void *s_heap; /* the Python heap (malloc: PSRAM) */
+static char *s_src;  /* the script's source while it runs */
 
 void upy_set_tty(macjr_tty_t *tty); /* mphalport.c */
 void upy_set_cwd(const char *dir);  /* modfile.c */
@@ -133,7 +142,7 @@ static int run_file(int argc, char *argv[]) {
     flush();
 
     size_t len;
-    char *src = read_file(path, &len);
+    char *src = s_src = read_file(path, &len);
     if (!src) {
         twrite("\x1b[91mCannot read ");
         twrite(path);
@@ -143,6 +152,7 @@ static int run_file(int argc, char *argv[]) {
     }
     bool ok = exec_src(src, len, name, MP_PARSE_FILE_INPUT);
     free(src);
+    s_src = NULL;
     if (!ok) {
         /* the traceback stays on screen until a key: the navigator would
            redraw over it at once */
@@ -151,6 +161,26 @@ static int run_file(int argc, char *argv[]) {
         sys_getkey();
     }
     return ok ? 0 : 1;
+}
+
+/* ---------- multiprocessing child ---------- */
+
+static int run_child(int argc, char *argv[]) {
+    for (int i = 0; i < argc; i++) {
+        mp_obj_list_append(mp_sys_argv, mp_obj_new_str(argv[i], strlen(argv[i])));
+    }
+    int status = 1;
+    nlr_buf_t nlr;
+    if (nlr_push(&nlr) == 0) {
+        mp_obj_t mod = mp_import_name(qstr_from_str("multiprocessing"), mp_const_none, MP_OBJ_NEW_SMALL_INT(0));
+        mp_obj_t ret = mp_call_function_0(mp_load_attr(mod, qstr_from_str("_child_main")));
+        status = mp_obj_get_int(ret);
+        nlr_pop();
+    } else {
+        mp_obj_print_exception(&mp_plat_print, (mp_obj_t)nlr.ret_val);
+    }
+    flush();
+    return status;
 }
 
 /* ---------- REPL ---------- */
@@ -261,11 +291,24 @@ static void run_repl(void) {
 
 /* ---------- entry point ---------- */
 
+/* atexit(): the firmware runs it however the process ends -- a kill or
+ * sys_exit() leaves main() without getting to its own free(). */
+static void heap_release(void) {
+    free(s_src);
+    s_src = NULL;
+    free(s_heap);
+    s_heap = NULL;
+}
+
 int main(int argc, char *argv[], macjr_tty_t *tty) {
     s_tty = tty;
     upy_set_tty(tty);
 
+    bool child = argc >= 4 && strcmp(argv[1], "--mp") == 0;
     size_t heap_size = GC_HEAP_SIZE;
+    if (child && atoi(argv[2]) > 0) {
+        heap_size = (size_t)atoi(argv[2]) * 1024;
+    }
     void *heap = malloc(heap_size);
     if (!heap) {
         heap_size = GC_HEAP_MIN;
@@ -276,19 +319,23 @@ int main(int argc, char *argv[], macjr_tty_t *tty) {
         flush();
         return 1;
     }
+    s_heap = heap;
+    atexit(heap_release);
 
     int stack_top;
     mp_embed_init(heap, heap_size, &stack_top);
     mp_stack_set_limit(STACK_LIMIT); /* deep recursion: RuntimeError, not a crash */
 
     int status = 0;
-    if (argc > 1) {
+    if (child) {
+        status = run_child(argc - 1, argv + 1);
+    } else if (argc > 1) {
         status = run_file(argc - 1, argv + 1);
     } else {
         run_repl();
     }
 
     mp_embed_deinit();
-    free(heap);
+    heap_release();
     return status;
 }

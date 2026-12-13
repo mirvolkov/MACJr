@@ -92,6 +92,10 @@
 #define MICROPY_PY_SYS_STDERR           (0)
 #define MICROPY_PY_SYS_EXC_INFO         (0)
 
+/* f.__name__ and f.__globals__: multiprocessing tells the child which
+ * function to run by its name and its module. */
+#define MICROPY_PY_FUNCTION_ATTRS       (1)
+
 /* machine: the ESP32 port's own Pin, PWM (LEDC) and ADC code, and the
  * portable SoftI2C, SoftSPI, Signal, time_pulse_us and mem8/16/32. The
  * settings are the esp32 port's (ports/esp32/mpconfigport.h). */

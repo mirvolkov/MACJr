@@ -29,6 +29,7 @@ void exec_vTaskDelay(TickType_t ticks);
 int exec_usleep(useconds_t us);
 unsigned exec_sleep(unsigned s);
 void exec_exit(int status) __attribute__((noreturn));
+int exec_atexit(void (*fn)(void));
 
 /* stdio for a program: to its descriptor 1, the tty (ttydev.h) */
 int exec_printf(const char *fmt, ...) __attribute__((format(printf, 1, 2)));

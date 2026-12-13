@@ -87,6 +87,10 @@ const struct esp_elfsym g_exec_exports[] = {
   ESP_ELFSYM_EXPORT(sys_kill),
   ESP_ELFSYM_EXPORT(sys_getpid),
   ESP_ELFSYM_EXPORT(sys_getppid),
+  ESP_ELFSYM_EXPORT(sys_spawn_ex),
+  ESP_ELFSYM_EXPORT(sys_waitpid),
+  ESP_ELFSYM_EXPORT(sys_pipe),
+  ESP_ELFSYM_EXPORT(sys_dup),
 
   /* tty (tty/tty.h) */
   ESP_ELFSYM_EXPORT(macjr_tty_write),
@@ -173,6 +177,7 @@ const struct esp_elfsym g_exec_exports[] = {
   ESP_ELFSYM_EXPORT(unlink),
   ESP_ELFSYM_EXPORT(fcntl),
   ESP_ELFSYM_EXPORT(stat),
+  ESP_ELFSYM_EXPORT(fstat),
   ESP_ELFSYM_EXPORT(opendir),
   ESP_ELFSYM_EXPORT(readdir),
   ESP_ELFSYM_EXPORT(closedir),
@@ -182,6 +187,7 @@ const struct esp_elfsym g_exec_exports[] = {
   EXEC_EXPORT_AS(usleep, exec_usleep),
   EXEC_EXPORT_AS(sleep, exec_sleep),
   EXEC_EXPORT_AS(exit, exec_exit),
+  EXEC_EXPORT_AS(atexit, exec_atexit), /* run at the process's end, however it ends */
 
   /* libgcc: 64-bit arithmetic for programs built on the board by CC.ELF
    * (programs built by GCC link their own copy) */

@@ -13,7 +13,9 @@
  * 111, 213), the lowest number its parent has free. PID 0 is the kernel.
  *
  * FILO: the newest process still running is the active one. It gets the
- * keys (sys_getkey(), read() of /dev/tty); the others wait for them.
+ * keys (sys_getkey(), read() of /dev/tty); the others wait for them. A
+ * process spawned in the background (SYS_SPAWN_BG) is never the active
+ * one: the keys stay with its parent.
  * Every process draws on the tty it was given: the kernel's, which its
  * children share.
  *
@@ -42,10 +44,25 @@
  * read(0, ...) reach the screen and the keys, and printf(), vprintf(),
  * puts() and putchar() print there (the firmware's own stdout stays the
  * serial console). close() of 0..2 does nothing.
+ *
+ * Exit handlers: a program's atexit() handlers run when its process ends,
+ * however it ends -- main() returns, sys_exit(), a kill at a blocking call,
+ * or its task deleted (then in the kernel's task, which is why a handler
+ * must only give back: free(), close()). That is how a program gets back
+ * memory it took with malloc(), which the kernel doesn't track: upython
+ * frees its Python heap so.
+ *
+ * Descriptors are the whole system's (the VFS has one table): a process's
+ * table here only says which it must close when it ends. sys_spawn_ex()
+ * moves some from the parent's table to the child's, and that is how a
+ * child gets an end of a pipe (pipedev.c) without a race: the parent
+ * opens it again for the child (sys_dup()) and hands that descriptor
+ * over, and the child is told its number.
  */
 #include "exec.h"
 #include "exec_exports.h"
 #include "exec_priv.h"
+#include "pipedev.h"
 #include "ttydev.h"
 
 #include <errno.h>
@@ -83,11 +100,15 @@ static const char *TAG = "exec";
 _Static_assert(SYS_KEY_ENTER == KEY_MK_ENTER && SYS_KEY_ESC == KEY_ESC,
                "macjr.h key codes out of sync with keyboard.h");
 
-#define KILL_POLL_MS  50   /* slice of a blocking call between kill checks */
+#define KILL_POLL_MS  EXEC_KILL_POLL_MS /* slice of a blocking call between kill checks */
 #define KILL_GRACE_MS 1000 /* before a process that doesn't wait is deleted */
-#define MAX_FDS       16   /* descriptors a process may have open */
+#define MAX_FDS       32   /* descriptors a process may have open (EMFILE past it) */
 #define MAX_CHILDREN  9    /* child numbers 1..9: the last digit of a PID */
 #define KERNEL_PRIORITY 2  /* the kernel task, on CPU0 */
+#define MAX_GIVE_FDS  16   /* descriptors sys_spawn_ex() hands over */
+#define MAX_ATEXIT    8    /* atexit() handlers of a process */
+
+_Static_assert(SYS_PIPE_BUF == PIPE_SIZE, "macjr.h SYS_PIPE_BUF out of sync with pipedev.h");
 
 typedef enum {
   P_FREE,    /* slot unused */
@@ -100,6 +121,7 @@ typedef struct {
   pstate_t state;
   int pid, ppid;
   uint32_t seq;        /* spawn order: the newest running one is active */
+  bool bg;             /* in the background: never the active one (SYS_SPAWN_BG) */
   TaskHandle_t task;
   bool psram_stack;    /* its task was made with ...WithCaps(): delete it so */
   char name[configMAX_TASK_NAME_LEN];
@@ -111,6 +133,8 @@ typedef struct {
   char **argv;         /* a copy: one malloc() block */
   int std;             /* its descriptor of /dev/tty: what 0..2 stand for */
   int fds[MAX_FDS];    /* its open descriptors, -1 = free */
+  void (*atexit_fns[MAX_ATEXIT])(void); /* atexit(): run at its end, however it ends */
+  int n_atexit;
   jmp_buf exit_jmp;
   int status;          /* exit code */
   volatile bool kill;  /* end at the next blocking call */
@@ -159,12 +183,13 @@ static proc_t *find(int pid) {
   return NULL;
 }
 
-/* The newest running process: it gets the keys. */
+/* The newest running process in the foreground: it gets the keys. NULL
+ * if none (only background ones run). */
 static proc_t *active(void) {
   proc_t *best = NULL;
   for (int i = 0; i < EXEC_MAX_PROCS; i++) {
     proc_t *p = &s_procs[i];
-    if (p->state == P_RUN && (!best || p->seq > best->seq)) {
+    if (p->state == P_RUN && !p->bg && (!best || p->seq > best->seq)) {
       best = p;
     }
   }
@@ -206,20 +231,43 @@ static void mark_kill(int pid) {
 
 /* ---- descriptors and kill checks ------------------------------------ */
 
-static void fd_track(int fd, bool open) {
+/* Note that the process opened (or closed) `fd`. False if its table is
+ * full: it may not have more than MAX_FDS open. */
+static bool fd_track(int fd, bool open) {
   proc_t *p = current();
   if (!p) {
-    return;
+    return true;
   }
   for (int i = 0; i < MAX_FDS; i++) {
     if (p->fds[i] == (open ? -1 : fd)) {
       p->fds[i] = open ? fd : -1;
-      return;
+      return true;
     }
   }
   if (open) {
-    ESP_LOGW(TAG, "more than %d descriptors: fd %d stays open after process %d", MAX_FDS, fd, p->pid);
+    ESP_LOGW(TAG, "%s (pid %d): more than %d descriptors open", p->name, p->pid, MAX_FDS);
   }
+  return !open;
+}
+
+/* Move descriptor `fd` from `from`'s table to `to`'s. False if `from`
+ * doesn't have it, or `to` has no room. */
+static bool fd_move(proc_t *from, proc_t *to, int fd) {
+  int at = -1, room = -1;
+  for (int i = 0; i < MAX_FDS; i++) {
+    if (from->fds[i] == fd && at < 0) {
+      at = i;
+    }
+    if (to->fds[i] == -1 && room < 0) {
+      room = i;
+    }
+  }
+  if (at < 0 || room < 0) {
+    return false;
+  }
+  from->fds[at] = -1;
+  to->fds[room] = fd;
+  return true;
 }
 
 /* Close what the process left open. */
@@ -239,6 +287,15 @@ static void kill_check(void) {
   if (p && p->kill) {
     sys_exit(EXEC_KILLED);
   }
+}
+
+bool exec_kill_pending(void) {
+  proc_t *p = current();
+  return p && p->kill;
+}
+
+void exec_kill_point(void) {
+  kill_check();
 }
 
 /* Block until `fd` has data, checking for a kill meanwhile. Only for a
@@ -278,10 +335,14 @@ static void delay_ticks(TickType_t ticks) {
   }
 }
 
+/* open() for a process: EMFILE once it has MAX_FDS open (a descriptor it
+ * isn't known to have would outlive it, and couldn't be handed over). */
 int exec_open(const char *path, int flags, int mode) {
   int fd = open(path, flags, mode);
-  if (fd >= 0) {
-    fd_track(fd, true);
+  if (fd >= 0 && !fd_track(fd, true)) {
+    close(fd);
+    errno = EMFILE;
+    return -1;
   }
   return fd;
 }
@@ -411,6 +472,25 @@ unsigned exec_sleep(unsigned s) {
 
 void exec_exit(int status) {
   sys_exit(status);
+}
+
+int exec_atexit(void (*fn)(void)) {
+  proc_t *p = current();
+  if (!p || !fn || p->n_atexit >= MAX_ATEXIT) {
+    return -1;
+  }
+  p->atexit_fns[p->n_atexit++] = fn;
+  return 0;
+}
+
+/* The process's atexit() handlers, the last registered first. Each is
+ * taken off before it runs: one that ends the process again (a kill
+ * check) isn't run twice. */
+static void run_atexit(proc_t *p) {
+  while (p->n_atexit > 0) {
+    void (*fn)(void) = p->atexit_fns[--p->n_atexit];
+    fn();
+  }
 }
 
 esp_err_t exec_sdcard_open_raw(sdmmc_card_t **out) {
@@ -544,10 +624,23 @@ static int err_to_errno(esp_err_t err) {
   }
 }
 
+static esp_err_t spawn(macjr_tty_t *tty, const char *path, macjr_main_t entry, int argc, char **argv,
+                       const sys_spawn_opts_t *opts, int *pid);
+
 int sys_spawn(const char *path, int argc, char *argv[]) {
+  return sys_spawn_ex(path, argc, argv, NULL);
+}
+
+int sys_spawn_ex(const char *path, int argc, char *argv[], const sys_spawn_opts_t *opts) {
   proc_t *p = current();
+  if (opts && (opts->nfds < 0 || opts->nfds > MAX_GIVE_FDS || (opts->nfds > 0 && (!opts->fds || !p)))) {
+    return -EINVAL;
+  }
   int pid;
-  esp_err_t err = exec_spawn(p ? p->tty : NULL, path, NULL, argc, argv, &pid);
+  esp_err_t err = spawn(p ? p->tty : NULL, path, NULL, argc, argv, opts, &pid);
+  if (err == ESP_ERR_INVALID_SIZE) {
+    return -EBADF; /* a descriptor to hand over isn't the caller's */
+  }
   return err == ESP_OK ? pid : err_to_errno(err);
 }
 
@@ -563,9 +656,66 @@ int sys_wait(int pid, int *status) {
   return 0;
 }
 
+int sys_waitpid(int pid, int *status, int options) {
+  if (options & SYS_WNOHANG) {
+    proc_t *me = current();
+    int mine = me ? me->pid : EXEC_PID_KERNEL;
+    if (!s_lock) {
+      return -ECHILD;
+    }
+    lock();
+    proc_t *p = find(pid);
+    bool child = p && p->ppid == mine && p->state != P_LOADING;
+    bool running = child && p->state == P_RUN;
+    unlock();
+    if (!child) {
+      return -ECHILD;
+    }
+    if (running) {
+      kill_check(); /* a loop of these is a safe point too */
+      return 0;
+    }
+  }
+  int ret = sys_wait(pid, status);
+  return ret < 0 ? ret : pid;
+}
+
 int sys_kill(int pid) {
   esp_err_t err = exec_kill(pid);
   return err == ESP_OK ? 0 : err == ESP_ERR_INVALID_ARG ? -EPERM : -ESRCH;
+}
+
+int sys_pipe(int fds[2]) {
+  int n = pipedev_create();
+  if (n < 0) {
+    return n;
+  }
+  char path[24];
+  snprintf(path, sizeof(path), PIPE_DEV "/%d", n);
+  fds[0] = exec_open(path, O_RDONLY, 0);
+  fds[1] = fds[0] >= 0 ? exec_open(path, O_WRONLY, 0) : -1;
+  if (fds[1] < 0) {
+    int err = errno; /* EMFILE (this process), ENFILE (all of them) */
+    if (fds[0] >= 0) {
+      exec_close(fds[0]); /* the pipe goes with it */
+    } else {
+      pipedev_drop(n);
+    }
+    return err == EMFILE ? -EMFILE : -ENFILE;
+  }
+  return 0;
+}
+
+int sys_dup(int fd) {
+  struct stat st;
+  int flags = fcntl(fd, F_GETFL);
+  if (flags < 0 || fstat(fd, &st) != 0 || !S_ISFIFO(st.st_mode)) {
+    return -EBADF;
+  }
+  char path[24];
+  snprintf(path, sizeof(path), PIPE_DEV "/%d", (int)st.st_ino);
+  int copy = exec_open(path, flags & (O_ACCMODE | O_NONBLOCK), 0);
+  return copy >= 0 ? copy : errno == EMFILE ? -EMFILE : -ENFILE;
 }
 
 /* ---- loader ----------------------------------------------------------- */
@@ -756,6 +906,7 @@ static void end_children(proc_t *p) {
 /* The last of a process: its descriptors, its ELF; then it is a zombie.
  * The last process to end gives back the system's things too. */
 static void finish(proc_t *p) {
+  run_atexit(p); /* while its code is still loaded */
   fds_close_all(p);
   if (p->std >= 0) {
     close(p->std);
@@ -954,6 +1105,13 @@ static esp_err_t load(proc_t *p, const char *path) {
 }
 
 esp_err_t exec_spawn(macjr_tty_t *tty, const char *path, macjr_main_t entry, int argc, char **argv, int *pid) {
+  return spawn(tty, path, entry, argc, argv, NULL, pid);
+}
+
+/* exec_spawn() with sys_spawn_ex()'s options. ESP_ERR_INVALID_SIZE if a
+ * descriptor to hand over isn't the caller's. */
+static esp_err_t spawn(macjr_tty_t *tty, const char *path, macjr_main_t entry, int argc, char **argv,
+                       const sys_spawn_opts_t *opts, int *pid) {
   esp_err_t ret = kernel_start();
   if (ret != ESP_OK) {
     return ret;
@@ -991,8 +1149,25 @@ esp_err_t exec_spawn(macjr_tty_t *tty, const char *path, macjr_main_t entry, int
   p->pid = new;
   p->ppid = ppid;
   p->std = -1;
+  p->bg = opts && (opts->flags & SYS_SPAWN_BG);
   for (int i = 0; i < MAX_FDS; i++) {
     p->fds[i] = -1;
+  }
+  /* the descriptors handed over: the child's from now on (back to the
+   * parent if the spawn fails) */
+  int given = 0;
+  for (; opts && given < opts->nfds; given++) {
+    if (!fd_move(parent, p, opts->fds[given])) {
+      break;
+    }
+  }
+  if (opts && given < opts->nfds) {
+    for (int i = 0; i < given; i++) {
+      fd_move(p, parent, opts->fds[i]);
+    }
+    p->state = P_FREE;
+    unlock();
+    return ESP_ERR_INVALID_SIZE;
   }
   unlock();
 
@@ -1027,7 +1202,9 @@ esp_err_t exec_spawn(macjr_tty_t *tty, const char *path, macjr_main_t entry, int
     lock(); /* running from the moment its task exists */
     p->state = P_RUN;
     p->seq = ++s_seq;
-    s_kbd_owner = -1; /* fresh keys: none from before it (its PID may be reused) */
+    if (!p->bg) {
+      s_kbd_owner = -1; /* fresh keys: none from before it (its PID may be reused) */
+    }
     BaseType_t made =
       p->psram_stack ? xTaskCreatePinnedToCoreWithCaps(proc_task, p->name, stack, p, EXEC_PRIORITY, &p->task,
                                                        EXEC_CORE, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)
@@ -1046,11 +1223,14 @@ esp_err_t exec_spawn(macjr_tty_t *tty, const char *path, macjr_main_t entry, int
     }
     free(p->argv);
     lock();
+    for (int i = 0; i < given; i++) {
+      fd_move(p, parent, opts->fds[i]);
+    }
     p->state = P_FREE;
     unlock();
     return ret;
   }
-  ESP_LOGI(TAG, "%s: pid %d (parent %d), CPU%d", p->name, p->pid, p->ppid, EXEC_CORE);
+  ESP_LOGI(TAG, "%s: pid %d (parent %d), CPU%d%s", p->name, p->pid, p->ppid, EXEC_CORE, p->bg ? ", background" : "");
   *pid = p->pid;
   return ESP_OK;
 }
