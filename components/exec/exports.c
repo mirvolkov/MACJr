@@ -122,6 +122,7 @@ const struct esp_elfsym g_exec_exports[] = {
   ESP_ELFSYM_EXPORT(log_vwrite),
   ESP_ELFSYM_EXPORT(log_level_char),
   ESP_ELFSYM_EXPORT(speaker_write),
+  ESP_ELFSYM_EXPORT(speaker_beep),
   ESP_ELFSYM_EXPORT(speaker_set_sample_rate),
   ESP_ELFSYM_EXPORT(speaker_sample_rate),
   ESP_ELFSYM_EXPORT(speaker_channel_name),
