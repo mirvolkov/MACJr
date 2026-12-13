@@ -10,6 +10,10 @@
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
+#include "freertos/task.h"
+
 #include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
@@ -54,6 +58,77 @@ static uint16_t *s_shadow; /* the whole screen as sent, NULL if it didn't fit */
  */
 static int16_t s_dirty_x0[ROW_BUF_CAP];
 static int16_t s_dirty_x1[ROW_BUF_CAP];
+
+/*
+ * The panel, its one SPI bus and the window state above are a single shared
+ * resource with no reentrancy: the console (the tty's flush, on the program's
+ * or the monitor's task) and a program that draws on the HAL itself (life,
+ * the image viewer, on its own task) all reach them. Two tasks building
+ * windows or queueing transfers at once would scramble the window and the
+ * lcd.c transfer counters, leaving lcd_wait() blocked forever on a completion
+ * that never comes -- which hangs both the drawer AND the monitor, and parks
+ * the drawer in eBlocked where the kernel's F+Cx force-kill won't touch it.
+ *
+ * So a whole frame (the draws up to end_frame) is one critical section, held
+ * on a binary semaphore. The first draw of a frame takes it and end_frame
+ * gives it back; nested draws on the same task pass straight through. It is a
+ * semaphore and not a mutex on purpose: if the kernel force-deletes a task
+ * mid-frame, macjr_display_abandon() hands the lock back on the dead task's
+ * behalf (a mutex may only be released by its holder) and drops the half-built
+ * window, so the next drawer -- the monitor -- always gets in.
+ */
+static SemaphoreHandle_t s_draw_sem;
+static portMUX_TYPE s_owner_mux = portMUX_INITIALIZER_UNLOCKED;
+static volatile TaskHandle_t s_draw_owner;
+
+static void draw_begin(void)
+{
+    TaskHandle_t me = xTaskGetCurrentTaskHandle();
+    taskENTER_CRITICAL(&s_owner_mux);
+    bool mine = s_draw_owner == me;
+    taskEXIT_CRITICAL(&s_owner_mux);
+    if (mine || !s_draw_sem) {
+        return; /* already in a frame on this task (or before init) */
+    }
+    xSemaphoreTake(s_draw_sem, portMAX_DELAY);
+    taskENTER_CRITICAL(&s_owner_mux);
+    s_draw_owner = me;
+    taskEXIT_CRITICAL(&s_owner_mux);
+}
+
+static void draw_end(void)
+{
+    TaskHandle_t me = xTaskGetCurrentTaskHandle();
+    taskENTER_CRITICAL(&s_owner_mux);
+    bool mine = s_draw_owner == me;
+    if (mine) {
+        s_draw_owner = NULL;
+    }
+    taskEXIT_CRITICAL(&s_owner_mux);
+    if (mine && s_draw_sem) {
+        xSemaphoreGive(s_draw_sem);
+    }
+}
+
+/* Kernel only: a task holding the draw lock was just deleted (force-kill).
+ * Discard its half-built window and release the lock in its place, so other
+ * drawers -- above all the monitor -- are not shut out. A no-op if the task
+ * did not hold it. The TaskHandle is used only as an identity to compare;
+ * it is never dereferenced, so a since-deleted task is fine. */
+void macjr_display_abandon(void *task)
+{
+    taskENTER_CRITICAL(&s_owner_mux);
+    bool mine = s_draw_owner == (TaskHandle_t)task;
+    if (mine) {
+        s_draw_owner = NULL;
+        s_row_y0 = -1; /* drop the partial window; never send its stale rows */
+        s_row_h = 0;
+    }
+    taskEXIT_CRITICAL(&s_owner_mux);
+    if (mine && s_draw_sem) {
+        xSemaphoreGive(s_draw_sem);
+    }
+}
 
 /* Send the dirty spans: runs of fully written rows go out as one transfer
  * (the common console case), partial rows one segment at a time. */
@@ -104,9 +179,16 @@ static void flush_row(macjr_hal_display_t *d)
     s_row_h = 0;
 }
 
+static void hal_begin_frame(macjr_hal_display_t *d)
+{
+    (void)d;
+    draw_begin();
+}
+
 static void hal_end_frame(macjr_hal_display_t *d)
 {
     flush_row(d);
+    draw_end();
 }
 
 /* Would writing [x0, x1) on buffered row r leave unwritten pixels between it
@@ -235,6 +317,7 @@ static void rgb_band(macjr_hal_display_t *d, int x, int y, int w, int h, const u
 /* The row buffer holds ROW_BUF_CAP rows, so taller draws go in bands. */
 static void hal_fill_rect(macjr_hal_display_t *d, int x, int y, int w, int h, uint32_t rgb888)
 {
+    draw_begin(); /* first draw of a frame claims the panel; end_frame frees it */
     for (int done = 0; done < h; done += ROW_BUF_CAP) {
         int bh = h - done < ROW_BUF_CAP ? h - done : ROW_BUF_CAP;
         fill_band(d, x, y + done, w, bh, rgb888);
@@ -244,6 +327,7 @@ static void hal_fill_rect(macjr_hal_display_t *d, int x, int y, int w, int h, ui
 static void hal_blit_1bpp(macjr_hal_display_t *d, int x, int y, int w, int h, int row_bytes,
                           const uint8_t *bitmap, uint32_t fg_rgb888, uint32_t bg_rgb888)
 {
+    draw_begin();
     for (int done = 0; done < h; done += ROW_BUF_CAP) {
         int bh = h - done < ROW_BUF_CAP ? h - done : ROW_BUF_CAP;
         blit_band(d, x, y + done, w, bh, row_bytes, bitmap + (size_t)done * row_bytes, fg_rgb888,
@@ -253,6 +337,7 @@ static void hal_blit_1bpp(macjr_hal_display_t *d, int x, int y, int w, int h, in
 
 static void hal_blit_rgb888(macjr_hal_display_t *d, int x, int y, int w, int h, const uint8_t *rgb)
 {
+    draw_begin();
     for (int done = 0; done < h; done += ROW_BUF_CAP) {
         int bh = h - done < ROW_BUF_CAP ? h - done : ROW_BUF_CAP;
         rgb_band(d, x, y + done, w, bh, rgb + (size_t)done * w * 3);
@@ -282,6 +367,13 @@ macjr_hal_display_t *display_hal_init(void)
         return NULL;
     }
 
+    s_draw_sem = xSemaphoreCreateBinary();
+    if (!s_draw_sem) {
+        ESP_LOGE(TAG, "failed to create the draw lock");
+        return NULL;
+    }
+    xSemaphoreGive(s_draw_sem); /* starts free */
+
     size_t buf_size = (size_t)LCD_H_RES * ROW_BUF_CAP * sizeof(uint16_t);
     s_bufs[0] = heap_caps_malloc(buf_size, MALLOC_CAP_DMA);
     if (!s_bufs[0]) {
@@ -303,7 +395,7 @@ macjr_hal_display_t *display_hal_init(void)
     hal.ctx = NULL;
     hal.width_px = LCD_H_RES;
     hal.height_px = LCD_V_RES;
-    hal.begin_frame = NULL;
+    hal.begin_frame = hal_begin_frame;
     hal.end_frame = hal_end_frame;
     hal.fill_rect = hal_fill_rect;
     hal.blit_1bpp_mask = hal_blit_1bpp;

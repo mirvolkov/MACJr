@@ -853,16 +853,31 @@ static void system_release(void) {
   card_restore();
 }
 
+/* Called with a deleted task's handle so a firmware resource it may have
+ * held at the instant of deletion can be handed back (the display draw lock:
+ * display_hal's macjr_display_abandon, wired in by main). NULL until set. */
+static void (*s_kill_cleanup)(void *task);
+
+void exec_set_kill_cleanup(void (*cb)(void *task)) {
+  s_kill_cleanup = cb;
+}
+
 static void delete_task(proc_t *p) {
   if (!p->task) {
     return;
   }
+  TaskHandle_t gone = p->task;
   if (p->psram_stack) {
     vTaskDeleteWithCaps(p->task);
   } else {
     vTaskDelete(p->task);
   }
   p->task = NULL;
+  /* The task is gone; hand back anything it held mid-call. `gone` is used
+   * only as an identity, never dereferenced. */
+  if (s_kill_cleanup) {
+    s_kill_cleanup(gone);
+  }
 }
 
 /* Free the slot of an ended process: its task (suspended at its end, or

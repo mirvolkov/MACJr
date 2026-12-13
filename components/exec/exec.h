@@ -111,6 +111,15 @@ size_t exec_params(const char *path, char *buf, size_t len);
  * main(), `name` its argv[0]. For development: no SD card round trip. */
 void exec_launch_main(macjr_tty_t *tty, const char *name, macjr_main_t entry);
 
+/* Register a callback the kernel runs just after it force-deletes a stuck
+ * process's task (the F+Cx last resort), passing that task's handle. It lets
+ * a firmware resource the task may have held at that instant be released on
+ * its behalf -- today the display draw lock (macjr_display_abandon). The
+ * handle is for identity only and must not be dereferenced. Set it once at
+ * start-up, from a place that may depend on both exec and the resource's
+ * module (main), so exec itself need not. */
+void exec_set_kill_cleanup(void (*cb)(void *task));
+
 #ifdef __cplusplus
 }
 #endif

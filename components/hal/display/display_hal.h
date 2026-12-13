@@ -14,6 +14,17 @@ extern "C" {
  */
 macjr_hal_display_t *display_hal_init(void);
 
+/*
+ * Release the display draw lock on behalf of a task that was force-deleted
+ * while it held it (the kernel's F+Cx path), and drop its half-built window.
+ * `task` is a FreeRTOS TaskHandle_t, compared by identity only and never
+ * dereferenced, so passing a just-deleted task is safe. A no-op if that task
+ * did not hold the lock. Without this a killed program that drew on the HAL
+ * itself would wedge the panel for everyone, the monitor included. Wire it
+ * into the loader with exec_set_kill_cleanup().
+ */
+void macjr_display_abandon(void *task);
+
 #ifdef __cplusplus
 }
 #endif

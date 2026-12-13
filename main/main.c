@@ -279,6 +279,11 @@ void app_main(void) {
     return;
   }
 
+  /* If the kernel ever has to force-delete a program that was drawing on the
+   * display HAL itself (life, the image viewer), hand its draw lock back so
+   * the panel -- and the monitor -- stay usable. */
+  exec_set_kill_cleanup(macjr_display_abandon);
+
   macjr_tty_t *tty = macjr_tty_create(display, 8, 16); /* matches the built-in 8x16 font */
   if (!tty) {
     ESP_LOGE(TAG, "macjr_tty_create failed");
