@@ -4,9 +4,16 @@
  *
  *   ══════════[Электроника МК-52]═══════════
  *
- *                            -1.2345678-01   <- the VFD digit line (red)
+ *    ██ ███ █ ███ ███ █ █ ███ ███ ███ ███ -01
+ *    ...  the VFD digit line (red): big block digits, five rows
+ *    ...  (the font of the countdown timer), the exponent a superscript
  *
  *   АВТ   F  Г
+ *
+ * The big digits: 3 columns each (a minus 2, the point 1), a blank column
+ * between glyphs, the exponent as plain text on the top row. -1.2345678-01
+ * takes 40 columns, a program-mode line 39; a tty too narrow for what is
+ * shown gets the plain one-line display.
  *
  * Labels are CP866 (the font's 128-255 page), written as \x escapes with
  * the text in a comment. The angle names follow the MK-52's Р-ГРД-Г switch.
@@ -32,10 +39,44 @@
 #include "monitor.h"
 
 #define RUN_SLICE_US 20000
-#define STATUS_ROW 8
 
-#define DISP_ROW 4 /* the VFD digit line */
-#define DISP_WIDTH (macjr_tty_cols(s_tty) - 1) /* right-aligned, a column short of the edge */
+#define DIGIT_H 5                          /* rows of the big digits */
+#define DISP_ROW 3                         /* their top row, under the header */
+#define STATUS_ROW (DISP_ROW + DIGIT_H + 2) /* a blank row between */
+#define DISP_WIDTH (macjr_tty_cols(s_tty) - 1) /* plain line: right-aligned, a column short of the edge */
+#define C_VFD "\x1b[91m"                   /* red, as the MK-52's VFD */
+
+/* The big digit font: rows of full blocks (\xDB) and spaces, `w` columns
+ * wide. 0-9 are the countdown timer's; the rest are what the display
+ * shows: '-', '.', the program codes' L C Г E, and ЕГГОГ (O as 0). */
+typedef struct {
+  char c;
+  int w;
+  const char *row[DIGIT_H];
+} glyph_t;
+
+#define B "\xDB"
+static const glyph_t GLYPHS[] = {
+  {'0', 3, {B B B, B " " B, B " " B, B " " B, B B B}},
+  {'1', 3, {" " B " ", B B " ", " " B " ", " " B " ", B B B}},
+  {'2', 3, {B B B, "  " B, B B B, B "  ", B B B}},
+  {'3', 3, {B B B, "  " B, " " B B, "  " B, B B B}},
+  {'4', 3, {B " " B, B " " B, B B B, "  " B, "  " B}},
+  {'5', 3, {B B B, B "  ", B B B, "  " B, B B B}},
+  {'6', 3, {B B B, B "  ", B B B, B " " B, B B B}},
+  {'7', 3, {B B B, "  " B, "  " B, " " B " ", " " B " "}},
+  {'8', 3, {B B B, B " " B, B B B, B " " B, B B B}},
+  {'9', 3, {B B B, B " " B, B B B, "  " B, B B B}},
+  {'O', 3, {B B B, B " " B, B " " B, B " " B, B B B}},
+  {'L', 3, {B "  ", B "  ", B "  ", B "  ", B B B}},
+  {'C', 3, {B B B, B "  ", B "  ", B "  ", B B B}},
+  {'\x83', 3, {B B B, B "  ", B "  ", B "  ", B "  "}}, /* Г */
+  {'E', 3, {B B B, B "  ", B B " ", B "  ", B B B}},
+  {'-', 2, {"  ", "  ", B B, "  ", "  "}},
+  {'.', 1, {" ", " ", " ", " ", B}},
+  {' ', 1, {" ", " ", " ", " ", " "}},
+};
+#undef B
 
 #define TXT_TITLE "\x9D\xAB\xA5\xAA\xE2\xE0\xAE\xAD\xA8\xAA\xA0 \x8C\x8A-52" /* Электроника МК-52 */
 #define TXT_AUTO "\x80\x82\x92"   /* АВТ: run mode */
@@ -97,17 +138,84 @@ static void draw_static(void) {
   macjr_tty_header(s_tty, TXT_TITLE);
 }
 
-/* The VFD digit line: plain red text, right-aligned. */
-static void draw_disp(const char *s) {
-  char line[256];
-  snprintf(line, sizeof(line), "\x1b[%d;1H\x1b[K\x1b[91m%*s", DISP_ROW, DISP_WIDTH, s);
-  out(line);
+static const glyph_t *glyph_of(char c) {
+  for (size_t i = 0; i < sizeof(GLYPHS) / sizeof(GLYPHS[0]); i++) {
+    if (GLYPHS[i].c == c) {
+      return &GLYPHS[i];
+    }
+  }
+  return NULL;
+}
+
+/* Split a number's display into mantissa and exponent: "-1.2345678-01"
+ * and the entry form "1.5 -03" end in a sign (or a space) and two digits,
+ * which a number without an exponent never does past its first column.
+ * `exp` gets "-01" / " 03", or "" if there is none; `mant` the rest,
+ * trailing spaces cut. */
+static void split_exp(const char *s, char *mant, char *exp) {
+  size_t n = strlen(s);
+  exp[0] = '\0';
+  strcpy(mant, s);
+  if (n >= 4 && (s[n - 3] == '-' || s[n - 3] == ' ') && s[n - 2] >= '0' && s[n - 2] <= '9' &&
+      s[n - 1] >= '0' && s[n - 1] <= '9') {
+    strcpy(exp, s + n - 3);
+    mant[n - 3] = '\0';
+    for (size_t l = strlen(mant); l > 0 && mant[l - 1] == ' '; l--) {
+      mant[l - 1] = '\0';
+    }
+  }
+}
+
+/* The width of `big` in big glyphs (a blank column between them) and of
+ * `exp` after it; -1 if a character has no glyph. */
+static int big_width(const char *big, const char *exp) {
+  int w = 0;
+  for (const char *c = big; *c; c++) {
+    const glyph_t *g = glyph_of(*c);
+    if (!g) {
+      return -1;
+    }
+    w += (c != big) + g->w;
+  }
+  if (exp[0]) {
+    w += 1 + (int)strlen(exp);
+  }
+  return w;
+}
+
+/* The VFD digit line: `big` in the big font, `exp` as a superscript after
+ * it, right-aligned; plain text when it doesn't fit the tty. */
+static void draw_disp(const char *big, const char *exp) {
+  char line[512];
+  int cols = macjr_tty_cols(s_tty);
+  int w = big_width(big, exp);
+  for (int r = 0; r < DIGIT_H; r++) {
+    snprintf(line, sizeof(line), "\x1b[%d;1H\x1b[K", DISP_ROW + r);
+    out(line);
+  }
+  if (w < 0 || w > cols) { /* the plain line, on the digits' middle row */
+    snprintf(line, sizeof(line), "\x1b[%d;1H" C_VFD "%*s%s", DISP_ROW + DIGIT_H / 2, DISP_WIDTH - (int)strlen(exp),
+             big, exp);
+    out(line);
+  } else if (w > 0) {
+    for (int r = 0; r < DIGIT_H; r++) {
+      int p = snprintf(line, sizeof(line), "\x1b[%d;%dH" C_VFD, DISP_ROW + r, cols - w + 1);
+      for (const char *c = big; *c && p < (int)sizeof(line) - 16; c++) {
+        p += snprintf(line + p, sizeof(line) - p, "%s%s", c != big ? " " : "", glyph_of(*c)->row[r]);
+      }
+      if (r == 0 && exp[0]) {
+        snprintf(line + p, sizeof(line) - p, " %s", exp);
+      }
+      out(line);
+    }
+  }
+  out("\x1b[0m");
   macjr_display_flush(s_tty);
 }
 
 static void draw_state(const mk52_t *m) {
   static const char *angle[] = {TXT_RAD, TXT_GRD, TXT_DEG};
-  char disp[32] = "";
+  char disp[32] = "", mant[32], exp[8];
   char line[64];
 
   snprintf(line, sizeof(line), "\x1b[%d;1H\x1b[K\x1b[97m %-4s  \x1b[93m%c  \x1b[97m%-3s  \x1b[91m%s",
@@ -118,7 +226,13 @@ static void draw_state(const mk52_t *m) {
   if (!m->running) {
     mk52_display(m, disp, sizeof(disp));
   }
-  draw_disp(disp);
+  if (m->mode == MK_MODE_PRG) { /* codes and address: all big */
+    strcpy(mant, disp);
+    exp[0] = '\0';
+  } else {
+    split_exp(disp, mant, exp);
+  }
+  draw_disp(mant, exp);
 }
 
 /* Never returns: the calculator runs until power off. Cx comes as ESC

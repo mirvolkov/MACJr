@@ -1,11 +1,12 @@
 /*
- * TIMER.ELF -- a countdown timer on the tty.
+ * COUNTDOWN_TIMER.ELF -- a countdown timer on the tty.
  *
  * Type a number of seconds on the MK-52 digit keys (←ШГ deletes one);
  * В↑ starts the countdown, a big HH:MM:SS:T clock with a draining bar. It
  * can't be paused, sped up or cancelled: no key stops it, Cx included;
  * only killing the program (F + Cx) does. The clock is HH:MM:SS:T, T the
- * tenths of a second. At 00:00:00:0 it clears the screen and runs a
+ * tenths of a second. In the last five seconds it beeps once a second
+ * (at 5, 4, 3, 2 and 1 seconds left). At 00:00:00:0 it clears the screen and runs a
  * command -- another program, as its child, on this tty -- and waits for
  * it to end. If it exits with 0 the timer ends too; if it fails (or can't
  * start) the screen stays, keys ignored, until the timer is killed.
@@ -30,11 +31,17 @@
 #include "keyboard.h"
 #include "macjr.h"
 #include "monitor.h"
+#include "speaker.h"
 
 /* The SD card is mounted at /sdcard. */
 #define DEFAULT_COMMAND "/bin/upython.elf /sdcard/py/on_time.py"
 
 MACJR_PARAMS("<command=" DEFAULT_COMMAND ">\tOn time, run");
+
+/* The beeps of the last seconds: at BEEP_FROM, ..., 2 and 1 seconds left. */
+#define BEEP_FROM 5
+#define BEEP_HZ   1000
+#define BEEP_MS   120
 
 #define CMD_MAX   200
 #define CMD_WORDS 8 /* = the most arguments sys_spawn() takes */
@@ -72,6 +79,7 @@ static const char *const GLYPH[11][DIGIT_H] = {
 #define C_WARN  "\x1b[0;93m"  /* yellow: under ten seconds left */
 #define C_URGENT "\x1b[0;91m" /* red: under five seconds, and done */
 #define C_TEXT  "\x1b[0;97m"
+#define C_BAR   "\x1b[0;37m"  /* the bar: light gray, the time left; dark gray, the time gone */
 
 static macjr_tty_t *s_tty;
 
@@ -145,6 +153,9 @@ static void draw_bar(int row, unsigned long remaining_ms, unsigned long total_ms
     int p = 0;
     p += snprintf(buf + p, sizeof buf - p, "\x1b[%d;1H\x1b[K \x1b[0;90m[%s", row, color);
     for (int i = 0; i < w; i++) {
+        if (i == filled) {
+            p += snprintf(buf + p, sizeof buf - p, "\x1b[0;90m"); /* the time gone: dark gray */
+        }
         buf[p++] = i < filled ? '\xDB' : '\xB0'; /* full block / light shade */
     }
     snprintf(buf + p, sizeof buf - p, "\x1b[0;90m]" C_OFF);
@@ -243,6 +254,7 @@ int main(int argc, char *argv[], macjr_tty_t *tty) {
     state_t state = EDIT;
     unsigned long total_ms = 0, remaining_ms = 0;
     unsigned last_tick = 0;
+    unsigned long beep_at = 0; /* the next beep, in whole seconds left; 0: none */
 
     /* What was last drawn, to redraw only on a change. */
     int shown = -1;
@@ -271,6 +283,7 @@ int main(int argc, char *argv[], macjr_tty_t *tty) {
                 } else if (key == KEY_MK_ENTER && edit_secs > 0) { /* В↑: start */
                     state = RUN;
                     total_ms = remaining_ms = (unsigned long) edit_secs * 1000;
+                    beep_at = BEEP_FROM;
                     last_tick = sys_millis();
                     need_setup = true;
                 }
@@ -289,6 +302,13 @@ int main(int argc, char *argv[], macjr_tty_t *tty) {
             unsigned long dt = now - last_tick;
             last_tick = now;
             remaining_ms = dt >= remaining_ms ? 0 : remaining_ms - dt;
+            /* A beep when a whole second of the last few is reached; the
+             * next is the whole second below what is left (so a timer
+             * shorter than BEEP_FROM beeps at its start, then on). */
+            if (remaining_ms > 0 && beep_at > 0 && remaining_ms <= beep_at * 1000) {
+                speaker_beep(BEEP_HZ, BEEP_MS);
+                beep_at = (remaining_ms - 1) / 1000;
+            }
             if (remaining_ms == 0) {
                 state = DONE;
                 need_setup = true;
@@ -297,7 +317,7 @@ int main(int argc, char *argv[], macjr_tty_t *tty) {
 
         /* Redraw the fixed chrome on a state change. */
         if (need_setup) {
-            macjr_tty_header(tty, "Timer");
+            macjr_tty_header(tty, "Countdown timer");
             clear_body();
             need_setup = false;
             shown = -1;
@@ -321,7 +341,7 @@ int main(int argc, char *argv[], macjr_tty_t *tty) {
             const char *color = tenths <= 50 ? C_URGENT : tenths <= 100 ? C_WARN : C_RUN;
             if (shown != tenths || shown_state != RUN) {
                 draw_clock(tenths, color);
-                draw_bar(clock_top() + DIGIT_H + 1, remaining_ms, total_ms, C_RUN);
+                draw_bar(clock_top() + DIGIT_H + 1, remaining_ms, total_ms, C_BAR);
                 macjr_display_flush(tty);
                 shown = tenths;
                 shown_state = RUN;
@@ -329,7 +349,7 @@ int main(int argc, char *argv[], macjr_tty_t *tty) {
         } else { /* DONE */
             if (shown_state != DONE) {
                 draw_clock(0, C_URGENT);
-                draw_bar(clock_top() + DIGIT_H + 1, 0, total_ms ? total_ms : 1, C_URGENT);
+                draw_bar(clock_top() + DIGIT_H + 1, 0, total_ms ? total_ms : 1, C_BAR);
                 center(clock_top() - 2, 17, C_URGENT, "*** TIME'S UP ***");
                 macjr_display_flush(tty);
                 shown_state = DONE;
