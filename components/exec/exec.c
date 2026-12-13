@@ -102,6 +102,29 @@ _Static_assert(SYS_KEY_ENTER == KEY_MK_ENTER && SYS_KEY_ESC == KEY_ESC,
 
 #define KILL_POLL_MS  EXEC_KILL_POLL_MS /* slice of a blocking call between kill checks */
 #define KILL_GRACE_MS 1000 /* before a process that doesn't wait is deleted */
+
+/* Proactive stack guard: a task stack overflow is caught only by the canary
+ * at the next context switch, whose hook panics and reboots the whole board.
+ * So the kernel watches each process's stack high-water mark and kills one
+ * that has come within STACK_GUARD_BYTES of the end first -- a clean,
+ * per-process kill instead of a reboot. uxTaskGetStackHighWaterMark() scans
+ * the unused stack, so it runs at ~1 Hz (every STACK_GUARD_TICKS kernel
+ * ticks), not every tick. It catches gradual growth (recursion, big locals),
+ * not a single frame that leaps past the margin between two checks. */
+#define STACK_GUARD_BYTES 512
+#define STACK_GUARD_TICKS 20 /* ~1 s at KILL_POLL_MS = 50 ms */
+
+/* Heap-headroom guard: one shared heap, so a program that allocates without
+ * bound would leave nothing for new programs or for any runtime allocation.
+ * On the same ~1 Hz pass the kernel reads the free heap and, if it has sunk
+ * below a reserve the system needs, kills the foreground process -- the
+ * likely hog (with one shared heap there is no per-process accounting to be
+ * sure, which is why it is the frontmost, interactive one). The reserves sit
+ * far below normal free levels (a running upython holds ~1 MB of PSRAM and
+ * leaves megabytes), so this fires only near real exhaustion. free_size() is
+ * a counter read, not a scan, so the check is almost free. */
+#define HEAP_RESERVE_SPIRAM   (256 * 1024)
+#define HEAP_RESERVE_INTERNAL (48 * 1024)
 #define MAX_FDS       32   /* descriptors a process may have open (EMFILE past it) */
 #define MAX_CHILDREN  9    /* child numbers 1..9: the last digit of a PID */
 #define KERNEL_PRIORITY 2  /* the kernel task, on CPU0 */
@@ -994,6 +1017,7 @@ static void force_kill(proc_t *p) {
  * end when killed are deleted, the youngest first. */
 static void kernel_task(void *arg) {
   int kbd = open(KBD_DEV_PATH, O_RDONLY | O_NONBLOCK);
+  int guard_tick = 0;
   for (;;) {
     vTaskDelay(pdMS_TO_TICKS(KILL_POLL_MS));
     uint8_t key;
@@ -1019,6 +1043,50 @@ static void kernel_task(void *arg) {
       unlock();
       if (stuck) {
         force_kill(p);
+      }
+    }
+    /* ~1 Hz: kill any process whose stack is nearly full before it overflows
+     * and panics the board. The high-water-mark scan is done outside the
+     * table lock (it can be long); the handle is stable here because only
+     * this task deletes process tasks. */
+    if (++guard_tick >= STACK_GUARD_TICKS) {
+      guard_tick = 0;
+      for (int i = 0; i < EXEC_MAX_PROCS; i++) {
+        proc_t *p = &s_procs[i];
+        lock();
+        TaskHandle_t t = (p->state == P_RUN && !p->kill && !p->ending) ? p->task : NULL;
+        int pid = p->pid;
+        char name[16] = {0};
+        if (t) {
+          memcpy(name, p->name, sizeof(name));
+        }
+        unlock();
+        if (!t) {
+          continue;
+        }
+        size_t left = (size_t)uxTaskGetStackHighWaterMark(t) * sizeof(StackType_t);
+        if (left < STACK_GUARD_BYTES) {
+          ESP_LOGW(TAG, "%s (pid %d): stack almost full (%u B left), killing", name, pid, (unsigned)left);
+          lock();
+          if (p->state == P_RUN && p->pid == pid && p->task == t) {
+            mark_kill(pid);
+          }
+          unlock();
+        }
+      }
+      /* Heap almost gone: kill the foreground process to win it back, so the
+       * board keeps running and other programs can still allocate. */
+      size_t ps = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
+      size_t in = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+      if (ps < HEAP_RESERVE_SPIRAM || in < HEAP_RESERVE_INTERNAL) {
+        lock();
+        proc_t *a = active();
+        if (a && !a->kill) {
+          ESP_LOGW(TAG, "heap low (PSRAM %u, internal %u B free): killing %s (pid %d)", (unsigned)ps,
+                   (unsigned)in, a->name, a->pid);
+          mark_kill(a->pid);
+        }
+        unlock();
       }
     }
   }
