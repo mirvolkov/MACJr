@@ -2,9 +2,11 @@
  * USBDRIVE.ELF -- the SD card as a USB drive. The ESP32 and the host must never both write the FAT on
  * the card, so the root directory is read first, the card is unmounted and
  * reopened raw, and only then handed to the host. The file list on screen
- * is therefore the card as it was when the mode started. Cx ends it:
- * exec then takes USB down and mounts the card again (eject it on the
- * host first: to the host that is a pulled cable).
+ * is therefore the card as it was when the mode started. Cx -- or F + С/П
+ * again, the same chord that started it -- ends it: exec then takes USB
+ * down and mounts the card again (eject it on the host first: to the host
+ * that is a pulled cable). Either way is a clean stop, unlike F + Cx,
+ * which kills the program.
  *
  *   ═══════════[MacJr USB drive]════════════
  *
@@ -159,7 +161,7 @@ static void draw_static(const sdmmc_card_t *card) {
       line(ROW_FILES, "\x1b[90m(empty)");
     }
   }
-  line(s_row_hint, "\x1b[90m Eject on the host, then Cx: back");
+  line(s_row_hint, "\x1b[90m Host eject, then Cx or F+\x91/\x8F: stop");
 }
 
 static void draw_status(const usbdev_msc_status_t *st, bool usb_ok) {
@@ -206,9 +208,12 @@ int main(int argc, char *argv[], macjr_tty_t *tty) {
     vTaskDelay(pdMS_TO_TICKS(REFRESH_MS));
     uint8_t key;
     while (kbd >= 0 && read(kbd, &key, 1) == 1) {
-      if (key == SYS_KEY_ESC) {
+      /* Cx, or F + С/П again (the launch chord, which the system passes
+       * through to us): a clean stop -- exec takes USB down and remounts
+       * the card. (F + Cx still kills, abruptly.) */
+      if (key == SYS_KEY_ESC || key == KEY_MK_F_SP) {
         close(kbd);
-        return 0; /* exec stops USB and gives the card back */
+        return 0;
       }
     }
     usbdev_msc_status(&now);
