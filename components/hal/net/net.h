@@ -66,6 +66,45 @@ void net_wifi_mac(uint8_t mac[6]);
 
 bool net_wifi_status(char *ssid, char *ip);
 
+/*
+ * Passive 802.11 monitor (for the pentest program). The radio listens on
+ * one channel in promiscuous mode and the firmware queues every management
+ * and data frame it hears; the program reads them with net_sniff_read().
+ * Nothing is ever transmitted -- this only listens. Capture can't run
+ * while connected: net_sniff_start() drops any connection and takes the
+ * channel over, and scanning/connecting must wait until net_sniff_stop().
+ * One capture at a time; read from a single task (a kill between reads is
+ * safe). A program that captures should net_sniff_stop() in an atexit()
+ * handler, so a kill turns the radio back off.
+ */
+#define NET_SNIFF_MAX_FRAME 512 /* bytes kept of a frame; a longer one is truncated (its full length is still reported) */
+
+typedef struct {
+  int8_t rssi;       /* dBm the frame was heard at */
+  uint8_t channel;   /* channel it was heard on */
+  uint16_t len;      /* its full length including FCS (may exceed the bytes returned) */
+  uint32_t sec, usec;/* when it was captured (gettimeofday) */
+} net_frame_meta_t;
+
+/* Start capturing on `channel` (1..14). ESP_ERR_INVALID_ARG (bad channel),
+ * ESP_ERR_INVALID_STATE (already capturing), ESP_ERR_NO_MEM, or a radio
+ * error. */
+esp_err_t net_sniff_start(uint8_t channel);
+
+/* Move capture to `channel` (1..14): for hopping. ESP_ERR_INVALID_STATE if
+ * not capturing. */
+esp_err_t net_sniff_set_channel(uint8_t channel);
+
+/* The next captured frame: up to `max` of its bytes into `buf`, its
+ * metadata into `*meta` (may be NULL). Waits up to `timeout_ms` for one.
+ * The bytes returned (>= 0; meta->len is the full length), 0 on a timeout,
+ * -1 if not capturing. */
+int net_sniff_read(void *buf, int max, net_frame_meta_t *meta, uint32_t timeout_ms);
+
+/* Stop capturing, turn the radio's monitor mode off and free the queue.
+ * Safe when not capturing. */
+void net_sniff_stop(void);
+
 #ifdef __cplusplus
 }
 #endif

@@ -11,6 +11,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <sys/time.h>
+
 #include "esp_event.h"
 #include "esp_log.h"
 #include "esp_mac.h"
@@ -18,6 +20,8 @@
 #include "esp_netif_sntp.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/event_groups.h"
+#include "freertos/idf_additions.h"
+#include "freertos/queue.h"
 #include "freertos/semphr.h"
 #include "nvs_flash.h"
 
@@ -40,6 +44,16 @@ static char s_ssid[NET_SSID_MAX + 1];
 static char s_ip[16];
 static bool s_sntp;         /* SNTP started */
 static esp_netif_t *s_netif;/* the default STA netif, kept for teardown */
+
+/* passive capture (net_sniff_*): a PSRAM queue of fixed-size slots, each
+ * a net_frame_meta_t followed by up to NET_SNIFF_MAX_FRAME bytes. */
+#define SNIFF_SLOTS 64
+typedef struct {
+  net_frame_meta_t meta;
+  uint8_t frame[NET_SNIFF_MAX_FRAME];
+} sniff_item_t;
+static QueueHandle_t s_sniff_q; /* non-NULL while capturing */
+static volatile bool s_sniffing;
 
 static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data) {
   if (base == WIFI_EVENT && id == WIFI_EVENT_STA_CONNECTED) {
@@ -305,6 +319,121 @@ void net_wifi_down(void) {
 /* The station MAC (from eFuse; works even when Wi-Fi is down). */
 void net_wifi_mac(uint8_t mac[6]) {
   esp_read_mac(mac, ESP_MAC_WIFI_STA);
+}
+
+/* ---- passive 802.11 capture ---------------------------------------------- */
+
+/* Promiscuous callback (Wi-Fi task): queue the frame's metadata and bytes
+ * as one ring-buffer item. Dropped if the queue is full -- the reader
+ * couldn't keep up. */
+static void sniff_cb(void *buf, wifi_promiscuous_pkt_type_t type) {
+  QueueHandle_t q = s_sniff_q;
+  if (!q || (type != WIFI_PKT_MGMT && type != WIFI_PKT_DATA)) {
+    return;
+  }
+  const wifi_promiscuous_pkt_t *p = buf;
+  int full = p->rx_ctrl.sig_len;
+  if (full <= 0) {
+    return;
+  }
+  int keep = full > NET_SNIFF_MAX_FRAME ? NET_SNIFF_MAX_FRAME : full;
+  struct timeval tv;
+  gettimeofday(&tv, NULL);
+  sniff_item_t item = {.meta = {.rssi = p->rx_ctrl.rssi,
+                                .channel = p->rx_ctrl.channel,
+                                .len = (uint16_t)full,
+                                .sec = (uint32_t)tv.tv_sec,
+                                .usec = (uint32_t)tv.tv_usec}};
+  memcpy(item.frame, p->payload, keep);
+  xQueueSend(q, &item, 0); /* drop if full: the reader fell behind */
+}
+
+esp_err_t net_sniff_start(uint8_t channel) {
+  if (channel < 1 || channel > 14) {
+    return ESP_ERR_INVALID_ARG;
+  }
+  esp_err_t err = enter();
+  if (err != ESP_OK) {
+    return err;
+  }
+  if (s_sniffing) {
+    leave();
+    return ESP_ERR_INVALID_STATE;
+  }
+  disconnect();
+  s_sniff_q = xQueueCreateWithCaps(SNIFF_SLOTS, sizeof(sniff_item_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  if (!s_sniff_q) {
+    leave();
+    return ESP_ERR_NO_MEM;
+  }
+  wifi_promiscuous_filter_t filter = {.filter_mask = WIFI_PROMIS_FILTER_MASK_MGMT | WIFI_PROMIS_FILTER_MASK_DATA};
+  esp_wifi_set_promiscuous_filter(&filter);
+  esp_wifi_set_promiscuous_rx_cb(sniff_cb);
+  err = esp_wifi_set_promiscuous(true);
+  if (err == ESP_OK) {
+    err = esp_wifi_set_channel(channel, WIFI_SECOND_CHAN_NONE);
+  }
+  if (err != ESP_OK) {
+    esp_wifi_set_promiscuous(false);
+    vQueueDeleteWithCaps(s_sniff_q);
+    s_sniff_q = NULL;
+    ESP_LOGE(TAG, "sniff start failed: %s", esp_err_to_name(err));
+    leave();
+    return err;
+  }
+  s_sniffing = true;
+  ESP_LOGI(TAG, "capture started on channel %u", channel);
+  leave();
+  return ESP_OK;
+}
+
+esp_err_t net_sniff_set_channel(uint8_t channel) {
+  if (channel < 1 || channel > 14) {
+    return ESP_ERR_INVALID_ARG;
+  }
+  xSemaphoreTake(s_lock, portMAX_DELAY);
+  esp_err_t err = s_sniffing ? esp_wifi_set_channel(channel, WIFI_SECOND_CHAN_NONE) : ESP_ERR_INVALID_STATE;
+  xSemaphoreGive(s_lock);
+  return err;
+}
+
+int net_sniff_read(void *buf, int max, net_frame_meta_t *meta, uint32_t timeout_ms) {
+  QueueHandle_t q = s_sniff_q;
+  if (!q) {
+    return -1;
+  }
+  sniff_item_t item;
+  if (xQueueReceive(q, &item, pdMS_TO_TICKS(timeout_ms)) != pdTRUE) {
+    return 0;
+  }
+  if (meta) {
+    *meta = item.meta;
+  }
+  int frame = item.meta.len > NET_SNIFF_MAX_FRAME ? NET_SNIFF_MAX_FRAME : item.meta.len;
+  if (frame > max) {
+    frame = max;
+  }
+  memcpy(buf, item.frame, frame);
+  return frame;
+}
+
+void net_sniff_stop(void) {
+  if (!s_lock) {
+    return;
+  }
+  xSemaphoreTake(s_lock, portMAX_DELAY);
+  if (s_sniffing) {
+    s_sniffing = false;
+    esp_wifi_set_promiscuous(false);
+    QueueHandle_t q = s_sniff_q;
+    s_sniff_q = NULL; /* a blocked reader already holds its own handle */
+    vTaskDelay(pdMS_TO_TICKS(50)); /* let an in-flight read() return first */
+    if (q) {
+      vQueueDeleteWithCaps(q);
+    }
+    ESP_LOGI(TAG, "capture stopped");
+  }
+  xSemaphoreGive(s_lock);
 }
 
 bool net_wifi_status(char *ssid, char *ip) {
