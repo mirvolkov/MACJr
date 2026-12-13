@@ -1,5 +1,5 @@
 /*
- * PLASMA.ELF -- screen animation until any key, in one of two modes:
+ * PLASMA.ELF -- screen animation until Cx, in one of two modes:
  *
  *   -m  matrix: green glyphs rain down the columns (the default)
  *   -r  rainbow: random glyphs in random colors, frame after frame
@@ -7,8 +7,7 @@
  * Started from the navigator, it asks which (MACJR_PARAMS).
  *
  *   ════════════════[PLASMA]════════════════
- *   row 2 to the one before last: random glyphs
- *   the last row:                 hint
+ *   row 2 to the last row:  random glyphs
  *
  * The animation fills whatever size the tty is.
  */
@@ -36,9 +35,10 @@
 static uint32_t s_seed;
 
 /* The animated area, from the tty's size (main): every column, from
- * TOP_ROW down to the row above the hint (the last screen cell would
- * scroll). */
-static int s_w, s_h, s_hint_row;
+ * TOP_ROW down to and including the last row. The bottom-right cell is safe
+ * to draw because every glyph is written after a cursor move, so the tty's
+ * VT100 deferred wrap never turns into a scroll. */
+static int s_w, s_h;
 
 /* xorshift32: the loader exports no rand() */
 static uint32_t rnd(void) {
@@ -171,8 +171,7 @@ int main(int argc, char *argv[], macjr_tty_t *tty) {
   }
 
   s_w = macjr_tty_cols(tty);
-  s_hint_row = macjr_tty_rows(tty);
-  s_h = s_hint_row - TOP_ROW;
+  s_h = macjr_tty_rows(tty) - TOP_ROW + 1; /* TOP_ROW .. last row, inclusive */
   if (s_w < 1 || s_h < 1) {
     return 1;
   }
@@ -193,14 +192,13 @@ int main(int argc, char *argv[], macjr_tty_t *tty) {
 
   out(tty, "\x1b[?25l\x1b[0m\x1b[2J");
   macjr_tty_header(tty, "PLASMA");
-  char hint[32];
-  snprintf(hint, sizeof(hint), "\x1b[%d;1H\x1b[90m Any key: exit", s_hint_row);
-  out(tty, hint);
 
   for (;;) {
     uint8_t key;
-    if (fd >= 0 && read(fd, &key, 1) == 1 && !KBD_IS_CHORD(key) && !monitor_is_open()) {
-      break;
+    while (fd >= 0 && read(fd, &key, 1) == 1) {
+      if (key == KEY_ESC && !monitor_is_open()) { /* Cx: the only way out */
+        goto done;
+      }
     }
     if (rainbow) {
       draw_rainbow(tty);
@@ -211,6 +209,7 @@ int main(int argc, char *argv[], macjr_tty_t *tty) {
     sys_delay(FRAME_MS);
   }
 
+done:
   if (fd >= 0) {
     close(fd);
   }
