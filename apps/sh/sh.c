@@ -1,5 +1,11 @@
 /*
- * sh: a minimal command shell (sh.h).
+ * sh: a minimal command shell, the program SSH and USB sessions run
+ * (/bin/sh.elf), and one of the navigator's on the board.
+ *
+ *   sh             interactive, until exit (or Cx / ^D on an empty line)
+ *   sh -c "line"   runs one line and ends with its exit code
+ *
+ * Built-in commands: help, exit, cd, pwd, ls, cat, echo, ps, kill, clear.
  *
  * The line: words split at spaces, "double quotes" keep spaces in one
  * word, a trailing & runs the program in the background. The first word is
@@ -19,17 +25,16 @@
  * Layout comes from the tty's size: the line may take what is left of the
  * row after the prompt.
  */
-#include "sh.h"
-
 #include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
-#include "exec.h"
 #include "keyboard.h"
 #include "macjr.h"
 
@@ -96,8 +101,12 @@ static void resolve(const sh_t *sh, const char *path, char *out, size_t len) {
   }
   size_t o = 0;
   out[0] = '\0';
-  for (char *save = NULL, *part = strtok_r(tmp, "/", &save); part; part = strtok_r(NULL, "/", &save)) {
-    if (strcmp(part, ".") == 0) {
+  for (char *part = tmp, *next; part; part = next) {
+    next = strchr(part, '/');
+    if (next) {
+      *next++ = '\0';
+    }
+    if (*part == '\0' || strcmp(part, ".") == 0) {
       continue;
     }
     if (strcmp(part, "..") == 0) {
@@ -119,7 +128,16 @@ static void resolve(const sh_t *sh, const char *path, char *out, size_t len) {
 
 static bool ends_with(const char *s, const char *tail) {
   size_t a = strlen(s), b = strlen(tail);
-  return a >= b && strcasecmp(s + a - b, tail) == 0;
+  if (a < b) {
+    return false;
+  }
+  for (s += a - b; *tail; s++, tail++) {
+    char c = *s >= 'A' && *s <= 'Z' ? (char)(*s + 32) : *s;
+    if (c != *tail) { /* `tail` in lower case */
+      return false;
+    }
+  }
+  return true;
 }
 
 /* ---- built-in commands --------------------------------------------------- */
@@ -130,7 +148,7 @@ static void cmd_help(sh_t *sh) {
           "a program: name args... runs /bin/<name>.elf\n"
           "           (a path: that file); & at the end:\n"
           "           in the background\n"
-          "^C kills the program in front (SSH)\n");
+          "^C kills the program in front (SSH, USB)\n");
 }
 
 static void cmd_ls(sh_t *sh, int argc, char **argv) {
@@ -182,29 +200,29 @@ static void cmd_cat(sh_t *sh, int argc, char **argv) {
   for (int i = 1; i < argc; i++) {
     char path[PATH_MAX_];
     resolve(sh, argv[i], path, sizeof(path));
-    FILE *f = fopen(path, "r");
-    if (!f) {
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) {
       err(sh, "cat: %s: cannot open", path);
       sh->status = 1;
       continue;
     }
     char buf[128];
-    size_t n;
-    while ((n = fread(buf, 1, sizeof(buf), f)) > 0) {
-      macjr_tty_write(sh->tty, buf, n);
+    ssize_t n;
+    while ((n = read(fd, buf, sizeof(buf))) > 0) {
+      macjr_tty_write(sh->tty, buf, (size_t)n);
       flush(sh);
     }
-    fclose(f);
+    close(fd);
   }
 }
 
 static void cmd_ps(sh_t *sh) {
-  exec_proc_info_t info[EXEC_MAX_PROCS];
-  int n = exec_procs(info, EXEC_MAX_PROCS);
+  sys_proc_t info[16];
+  int n = sys_procs(info, 16);
   put(sh, "  PID  PPID S TTY  CPU s NAME\n");
   for (int i = 0; i < n; i++) {
     char tty[8];
-    snprintf(tty, sizeof(tty), info[i].term ? "ssh%d" : "con", info[i].term);
+    snprintf(tty, sizeof(tty), info[i].term ? "pts%d" : "con", info[i].term);
     putf(sh, "%5d %5d %c %-4s %5u %s%s\n", info[i].pid, info[i].ppid, info[i].state, tty,
          (unsigned)(info[i].runtime / 1000000u), info[i].name, info[i].pid == sys_getpid() ? " *" : "");
   }
@@ -253,7 +271,7 @@ static void run_program(sh_t *sh, int argc, char **argv, bool bg) {
   if (strchr(argv[0], '/')) {
     resolve(sh, argv[0], path, sizeof(path));
   } else {
-    snprintf(path, sizeof(path), "%s/%s%s", EXEC_BIN_DIR, argv[0], ends_with(argv[0], ".elf") ? "" : ".elf");
+    snprintf(path, sizeof(path), "%s/%s%s", "/bin", argv[0], ends_with(argv[0], ".elf") ? "" : ".elf");
   }
   struct stat st;
   if (stat(path, &st) != 0) {
@@ -288,7 +306,7 @@ static void run_program(sh_t *sh, int argc, char **argv, bool bg) {
   sh->status = status;
   after_program(sh);
   if (status != 0) {
-    putf(sh, "\x1b[90m[exit code %d%s]\x1b[0m\n", status, status == EXEC_KILLED ? ", killed" : "");
+    putf(sh, "\x1b[90m[exit code %d%s]\x1b[0m\n", status, status == SYS_KILLED ? ", killed" : "");
   }
 }
 
@@ -488,7 +506,7 @@ static void end_bg(sh_t *sh) {
   }
 }
 
-int sh_main(int argc, char **argv, macjr_tty_t *tty) {
+int main(int argc, char **argv, macjr_tty_t *tty) {
   /* on the stack (~1.5 KB of 16): nothing to give back if it is killed */
   sh_t state = {.tty = tty};
   sh_t *sh = &state;

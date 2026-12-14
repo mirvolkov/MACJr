@@ -12,7 +12,7 @@
  *   channels       one "session": pty-req (the terminal's size), shell,
  *                  exec, window-change; env and the rest are declined
  *
- * Tasks: the listener accepts connections (EXEC_MAX_REMOTE at a time);
+ * Tasks: the listener accepts connections (MAX_SESSIONS at a time);
  * each connection has a session task of its own, on CPU0 with the Wi-Fi.
  * The session task does all the protocol work: it reads packets, turns
  * channel data into keys (keyboard_term_feed() to the session's key
@@ -78,6 +78,7 @@ static const char *TAG = "sshd";
 #define OUT_BUF         (32 * 1024)      /* the programs' output, waiting for the client (PSRAM): a whole repaint fits */
 #define SINK_GIVEUP_MS  3000             /* a program waits for the client this long at most */
 #define POLL_MS         20               /* the session task's step */
+#define MAX_SESSIONS    2                /* of the EXEC_MAX_REMOTE terminals: one is the USB port's */
 #define ESC_IDLE_MS     60               /* a lone Esc counts after this much quiet */
 #define AUTH_TIMEOUT_MS 60000
 #define AUTH_TRIES      5
@@ -111,7 +112,7 @@ enum {
 
 static volatile bool s_running;
 static volatile int s_listen = -1;
-static macjr_main_t s_shell;
+static const char *s_shell; /* the program a session runs */
 static psa_key_id_t s_hostkey;
 static uint8_t s_hostkey_blob[128]; /* K_S: string "ecdsa-sha2-nistp256", string "nistp256", string Q */
 static size_t s_hostkey_blob_len;
@@ -847,7 +848,7 @@ static bool start_shell(sess_t *s, const char *command) {
   s->term_added = true;
   char *argv[] = {"sh", "-c", (char *)command, NULL};
   int pid = 0;
-  esp_err_t err = exec_spawn(s->tty, NULL, s_shell, command ? 3 : 1, argv, &pid);
+  esp_err_t err = exec_spawn(s->tty, s_shell, NULL, command ? 3 : 1, argv, &pid);
   if (err != ESP_OK) {
     ESP_LOGE(TAG, "%s: shell not started: %s", s->peer, esp_err_to_name(err));
     return false;
@@ -1369,7 +1370,7 @@ static void listen_task(void *arg) {
 
     sess_t *s = calloc(1, sizeof(*s));
     taskENTER_CRITICAL(&s_mux);
-    bool room = s_sessions < EXEC_MAX_REMOTE;
+    bool room = s_sessions < MAX_SESSIONS;
     if (room && s) {
       s_sessions++;
     }
@@ -1379,7 +1380,7 @@ static void listen_task(void *arg) {
       send(c, busy, strlen(busy), 0);
       close(c);
       free(s);
-      ESP_LOGW(TAG, "connection refused: %d sessions already", EXEC_MAX_REMOTE);
+      ESP_LOGW(TAG, "connection refused: %d sessions already", MAX_SESSIONS);
       continue;
     }
     s->sock = c;
@@ -1402,7 +1403,7 @@ static void listen_task(void *arg) {
   vTaskDelete(NULL);
 }
 
-esp_err_t sshd_start(macjr_main_t shell) {
+esp_err_t sshd_start(const char *shell) {
   if (s_running) {
     return ESP_OK;
   }

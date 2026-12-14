@@ -143,7 +143,7 @@ void sys_exit(int status) __attribute__((noreturn));
 int sys_spawn(const char *path, int argc, char *argv[]);
 
 /* Wait until child `pid` ends; its exit code goes to `*status` (if not
- * NULL; 137 if it was killed). 0, or -ECHILD if `pid` isn't a child. */
+ * NULL; SYS_KILLED if it was killed). 0, or -ECHILD if `pid` isn't a child. */
 int sys_wait(int pid, int *status);
 
 /* Kill process `pid` and all its children; returns once they are gone.
@@ -180,7 +180,22 @@ int sys_spawn_ex(const char *path, int argc, char *argv[], const sys_spawn_opts_
  * child `pid` is still running. `pid` once it has ended (exit code in
  * `*status`, its slot freed), -ECHILD if it isn't a child. */
 #define SYS_WNOHANG 1
+
+/* The exit code of a killed process (as a shell's 128 + SIGKILL). */
+#define SYS_KILLED 137
 int sys_waitpid(int pid, int *status, int options);
+
+/* The processes there are (all terminals'), as `ps` lists them. */
+typedef struct {
+  int pid, ppid;
+  char state;       /* R active (gets the keys), S running, Z ended */
+  int term;         /* its terminal: 0 the board's, 1.. a remote one */
+  uint32_t runtime; /* run time so far, microseconds (wraps) */
+  char name[16];
+} sys_proc_t;
+
+/* Up to `max` of them, in spawn order; how many. */
+int sys_procs(sys_proc_t *out, int max);
 
 /* Pipes (/dev/pipe): a byte stream from one process to another. Makes a
  * pipe and opens both its ends: fds[0] to read(), fds[1] to write().

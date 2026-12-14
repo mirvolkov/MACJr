@@ -11,7 +11,7 @@ extern "C" {
 /*
  * sshd: an SSH-2 server of our own on the board's Wi-Fi address (sshd.c),
  * port SSHD_PORT. A client logs in with a password and gets a session:
- * `shell` (sh_main) runs as a process on a tty of the session's own -- the
+ * `shell` (a program's path, /bin/sh.elf) runs as a process on a tty of the session's own -- the
  * size of the client's terminal (80x24 without one), resized with its
  * window -- and every program it spawns draws there and reads the
  * client's keys. ^C kills the program in front; the session ends when the
@@ -28,9 +28,9 @@ extern "C" {
 #define SSHD_PORT 22
 #define SSHD_PASS_DEFAULT "macjr"
 
-/* Listen on SSHD_PORT, `shell` being what a session runs. ESP_OK if it
+/* Listen on SSHD_PORT, `shell` being the program a session runs (a path). ESP_OK if it
  * already does. Call once the network is up. */
-esp_err_t sshd_start(macjr_main_t shell);
+esp_err_t sshd_start(const char *shell);
 
 /* Stop listening and end every session. */
 void sshd_stop(void);

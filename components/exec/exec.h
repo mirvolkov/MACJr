@@ -40,7 +40,7 @@ esp_err_t exec_apps_info(uint64_t *total, uint64_t *free_bytes);
 #define EXEC_MAX_PROCS 8
 
 /* Remote terminals at a time (exec_term_add()). */
-#define EXEC_MAX_REMOTE 2
+#define EXEC_MAX_REMOTE 3
 
 /* PID of the kernel: the parent of what the firmware spawns. Never killed. */
 #define EXEC_PID_KERNEL 0

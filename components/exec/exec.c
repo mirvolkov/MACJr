@@ -666,6 +666,17 @@ void sys_exit(int status) {
   longjmp(p->exit_jmp, 1);
 }
 
+int sys_procs(sys_proc_t *out, int max) {
+  exec_proc_info_t info[EXEC_MAX_PROCS];
+  int n = exec_procs(info, max < EXEC_MAX_PROCS ? max : EXEC_MAX_PROCS);
+  for (int i = 0; i < n; i++) {
+    out[i] = (sys_proc_t){.pid = info[i].pid, .ppid = info[i].ppid, .state = info[i].state,
+                          .term = info[i].term, .runtime = info[i].runtime};
+    memcpy(out[i].name, info[i].name, sizeof(out[i].name));
+  }
+  return n;
+}
+
 int sys_getpid(void) {
   proc_t *p = current();
   return p ? p->pid : EXEC_PID_KERNEL;

@@ -91,11 +91,13 @@ const struct esp_elfsym g_exec_exports[] = {
   ESP_ELFSYM_EXPORT(sys_waitpid),
   ESP_ELFSYM_EXPORT(sys_pipe),
   ESP_ELFSYM_EXPORT(sys_dup),
+  ESP_ELFSYM_EXPORT(sys_procs),
 
   /* tty (tty/tty.h) */
   ESP_ELFSYM_EXPORT(macjr_tty_write),
   ESP_ELFSYM_EXPORT(macjr_tty_header),
   ESP_ELFSYM_EXPORT(macjr_tty_winsize),
+  ESP_ELFSYM_EXPORT(macjr_tty_vc),
   ESP_ELFSYM_EXPORT(macjr_font_builtin_8x16),
   ESP_ELFSYM_EXPORT(macjr_tty_display),
   ESP_ELFSYM_EXPORT(macjr_display_flush),
