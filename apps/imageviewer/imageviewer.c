@@ -172,6 +172,10 @@ int main(int argc, char *argv[], macjr_tty_t *tty) {
   }
   s_path = argv[1];
 
+  if (!macjr_tty_display(tty)) { /* a remote session's tty: no panel to draw on */
+    printf("IMAGEVIEWER needs the board's display\n");
+    return 1;
+  }
   show_image(tty, macjr_tty_display(tty));
   wait_esc();
   return 0;

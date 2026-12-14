@@ -110,7 +110,7 @@ const struct esp_elfsym g_exec_exports[] = {
   ESP_ELFSYM_EXPORT(macjr_tty_window_text),
 
   /* system monitor */
-  ESP_ELFSYM_EXPORT(monitor_is_open),
+  EXEC_EXPORT_AS(monitor_is_open, exec_monitor_is_open), /* false on a remote terminal */
   ESP_ELFSYM_EXPORT(monitor_set_enabled),
 
   /* board HALs */

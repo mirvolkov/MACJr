@@ -20,6 +20,12 @@
  * the previous one. While Wi-Fi is on, main/netupd.c takes a firmware and
  * the programs over the network (apps/tools/deploy.py); the programs live
  * on flash, in the apps partition mounted as /bin (components/exec/appfs.c).
+ *
+ * Remote sessions (components/sshd): while Wi-Fi is up, an SSH server on
+ * port 22 gives a client the shell (components/sh) on a tty of the
+ * session's own, the size of the client's terminal; the programs it runs
+ * draw there and read the client's keys. The shell is also a built-in of
+ * the navigator, on the board's tty.
  */
 #include <errno.h>
 #include <fcntl.h>
@@ -51,6 +57,8 @@
 #include "net.h"
 #include "ota.h"
 #include "netupd.h"
+#include "sh.h"
+#include "sshd.h"
 
 static const char *TAG = "MACJR";
 
@@ -120,6 +128,9 @@ static void wifi_task(void *arg) {
         }
       }
       char ip[16];
+      if (net_wifi_status(NULL, ip)) {
+        sshd_start(sh_main); /* sessions run the shell (a no-op once listening) */
+      }
       if (net_wifi_status(NULL, ip) && netupd_start() == ESP_OK) {
         ota_confirm(); /* a firmware updated over Wi-Fi: it can be updated again */
         static char said[16];
@@ -129,6 +140,7 @@ static void wifi_task(void *arg) {
         }
       }
     } else {
+      sshd_stop();
       netupd_stop();
       net_wifi_down(); /* a no-op when already down */
     }
@@ -305,11 +317,14 @@ void app_main(void) {
     ota_confirm(); /* up and able to update itself again: keep this firmware */
   }
 
+  static const boot_builtin_t builtins[] = {
+    {"sh", sh_main}, /* the shell, as SSH sessions get it */
+  };
   for (;;) {
     char path[64];
     const boot_builtin_t *builtin;
     boot_args_t args;
-    boot_select(tty, NULL, 0, path, sizeof(path), &builtin, &args); /* no built-in programs now */
+    boot_select(tty, builtins, sizeof(builtins) / sizeof(builtins[0]), path, sizeof(path), &builtin, &args);
     if (builtin) {
       exec_launch_main(tty, builtin->name, builtin->main);
     } else if (args.argc > 0) {

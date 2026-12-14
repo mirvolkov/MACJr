@@ -128,18 +128,18 @@ void sys_exit(int status) __attribute__((noreturn));
  * kernel's task, after the process's task is gone: it must only give
  * back (free(), close()), never wait or print. At most 8. */
 
-/* Processes. A program runs as a process; it may start others, up to 4
- * processes in all. PIDs: the firmware's (the kernel, PID 0) children are
+/* Processes. A program runs as a process; it may start others, up to 8
+ * processes in all (the board's and the SSH sessions'). PIDs: the firmware's (the kernel, PID 0) children are
  * 1, 2, 3...; the children of process P are P * 10 + 1, P * 10 + 2...
- * (11, 12, 111). The newest process running (not counting those in the
- * background, sys_spawn_ex()) is the active one: it gets the keys, the
- * others wait in sys_getkey(). A child draws on its
- * parent's tty. Errors are negative errno values (errno itself isn't
+ * (11, 12, 111). The newest process running on a terminal (not counting
+ * those in the background, sys_spawn_ex()) is its active one: it gets the
+ * keys, the others wait in sys_getkey(). A child draws on its parent's
+ * tty and reads its terminal's keys: the board's, or an SSH session's. Errors are negative errno values (errno itself isn't
  * available to programs). */
 
 /* Start the program at `path` with argc/argv (copied; 0/NULL: argv[0] =
  * its file name). Returns its PID; -ENOENT (no file), -ENOEXEC (not a
- * program), -ENOMEM, -EAGAIN (4 processes already). */
+ * program), -ENOMEM, -EAGAIN (8 processes already). */
 int sys_spawn(const char *path, int argc, char *argv[]);
 
 /* Wait until child `pid` ends; its exit code goes to `*status` (if not

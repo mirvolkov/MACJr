@@ -24,6 +24,22 @@ typedef struct macjr_tty macjr_tty_t;
 /* Allocate and initialize a tty sized to fit hal's pixel geometry given a
  * glyph_w x glyph_h font cell. Returns NULL on allocation/RTOS-object failure. */
 macjr_tty_t *macjr_tty_create(macjr_hal_display_t *hal, int glyph_w, int glyph_h);
+/* A tty with no display: a cols x rows console whose flush sends the rows
+ * that changed to `sink` as text for a terminal (ANSI cursor moves and
+ * 16-color SGR, the CP866 page as UTF-8; the first flush clears the
+ * terminal's screen) -- how programs run for an SSH client. `sink` is
+ * called from the flushing task with the tty locked: it must not call into
+ * the tty. Never on the panel: macjr_tty_set_front() ignores it,
+ * macjr_tty_display() is NULL. */
+typedef void (*macjr_tty_sink_t)(void *ctx, const void *buf, size_t len);
+macjr_tty_t *macjr_tty_create_stream(int cols, int rows, macjr_tty_sink_t sink, void *ctx);
+
+/* Give a stream tty a new size (the client's window changed): the cells
+ * that fit are kept, the cursor is pulled inside, and the next flush
+ * repaints the terminal whole. Programs see the size in
+ * macjr_tty_cols()/macjr_tty_rows(). ESP_ERR_NO_MEM leaves it as it was. */
+int macjr_tty_resize(macjr_tty_t *tty, int cols, int rows);
+
 /* Free a tty and all of its FreeRTOS objects/buffers. */
 void macjr_tty_destroy(macjr_tty_t *tty);
 

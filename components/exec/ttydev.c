@@ -1,11 +1,10 @@
 /*
- * /dev/tty: the running program's terminal as a file (ttydev.h).
+ * /dev/tty: the process's terminal as a file (ttydev.h).
  *
- * The device has no tty of its own: exec attaches the processes' tty (they
- * share it) while any runs and detaches it when the last ends, so every
- * descriptor of TTY_DEV reaches the screen of the programs running, as
- * /dev/tty on Unix reaches the process's controlling terminal. Between programs
- * open() fails with ENXIO and the descriptors still open fail with EIO.
+ * The device has no tty of its own: a descriptor reaches the tty of the
+ * process that opened it (the board's panel, or a remote session's stream
+ * tty), as /dev/tty on Unix reaches the process's controlling terminal.
+ * open() outside a process fails with ENXIO.
  *
  * write(): the bytes go through the tty (ANSI escapes, CP866, LF -> CRLF)
  * and the screen is flushed, so each write shows up at once.
@@ -29,17 +28,17 @@
 #include "esp_vfs.h"
 #include "freertos/FreeRTOS.h"
 
-#define TTY_MAX_FDS 8
+#define TTY_MAX_FDS 16 /* a process's 0..2 take one: EXEC_MAX_PROCS and what programs open */
 
 static const char *TAG = "ttydev";
 
 typedef struct {
   bool used;
   bool nonblock;
+  macjr_tty_t *tty; /* the opening process's */
 } tty_fd_t;
 
 static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
-static macjr_tty_t *volatile s_tty; /* the program's, NULL between programs */
 static tty_fd_t s_fds[TTY_MAX_FDS];
 static bool s_registered;
 
@@ -54,7 +53,8 @@ static int dev_open(void *ctx, const char *path, int flags, int mode) {
     errno = ENOENT;
     return -1;
   }
-  if (!s_tty) {
+  macjr_tty_t *tty = exec_tty();
+  if (!tty) {
     errno = ENXIO;
     return -1;
   }
@@ -63,6 +63,7 @@ static int dev_open(void *ctx, const char *path, int flags, int mode) {
     if (!s_fds[fd].used) {
       s_fds[fd].used = true;
       s_fds[fd].nonblock = (flags & O_NONBLOCK) != 0;
+      s_fds[fd].tty = tty;
       taskEXIT_CRITICAL(&s_mux);
       return fd;
     }
@@ -74,11 +75,11 @@ static int dev_open(void *ctx, const char *path, int flags, int mode) {
 
 static ssize_t dev_write(void *ctx, int fd, const void *buf, size_t size) {
   (void)ctx;
-  macjr_tty_t *tty = s_tty;
-  if (!fd_valid(fd) || !tty) {
-    errno = fd_valid(fd) ? EIO : EBADF;
+  if (!fd_valid(fd)) {
+    errno = EBADF;
     return -1;
   }
+  macjr_tty_t *tty = s_fds[fd].tty;
   if (size == 0) {
     return 0;
   }
@@ -89,8 +90,8 @@ static ssize_t dev_write(void *ctx, int fd, const void *buf, size_t size) {
 
 static ssize_t dev_read(void *ctx, int fd, void *dst, size_t size) {
   (void)ctx;
-  if (!fd_valid(fd) || !s_tty) {
-    errno = fd_valid(fd) ? EIO : EBADF;
+  if (!fd_valid(fd)) {
+    errno = EBADF;
     return -1;
   }
   if (size == 0) {
@@ -113,6 +114,7 @@ static int dev_close(void *ctx, int fd) {
   }
   taskENTER_CRITICAL(&s_mux);
   s_fds[fd].used = false;
+  s_fds[fd].tty = NULL;
   taskEXIT_CRITICAL(&s_mux);
   return 0;
 }
@@ -186,8 +188,4 @@ esp_err_t ttydev_init(void) {
   s_registered = true;
   devfs_add("tty", false);
   return ESP_OK;
-}
-
-void ttydev_attach(macjr_tty_t *tty) {
-  s_tty = tty;
 }

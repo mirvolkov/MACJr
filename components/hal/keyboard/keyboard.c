@@ -27,12 +27,17 @@
  * readers see every key. select() reports a descriptor readable while its
  * queue has keys: each select() in progress is registered here, and
  * key_publish() wakes the ones watching a queue that just got a key.
+ *
+ * A reader belongs to a key source (keyboard.h): the board's (0) for
+ * KBD_DEV_PATH, another one for KBD_DEV_PATH "/<n>", fed by
+ * keyboard_source_put() -- a remote session's keys.
  */
 #include "keyboard.h"
 
 #include <errno.h>
 #include <fcntl.h>
 #include <stdbool.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/select.h>
@@ -77,7 +82,7 @@ static const char *TAG = "keyboard";
 
 /* Simultaneous open() of /dev/kbrd. While a program runs the firmware
  * holds 4 (key beep, monitor, exec's kill watch and sys_getkey() queue). */
-#define KBD_MAX_READERS 8
+#define KBD_MAX_READERS 16
 #define KBD_QUEUE_BYTES 32     /* per reader; keys are dropped when full */
 #define KBD_MAX_SELECTS 4      /* select() calls waiting at the same time */
 #define KBD_RAW_CX      140    /* matrix code of Cx, published as KEY_ESC */
@@ -127,6 +132,7 @@ static const kbd_chord_t s_chords[] = {
 typedef struct {
     StreamBufferHandle_t buf; /* NULL = slot free */
     bool nonblock;
+    uint8_t src;              /* its key source: 0 = the board */
 } kbd_reader_t;
 
 /* A select() waiting on some of our descriptors. */
@@ -144,6 +150,7 @@ static volatile uint16_t s_stable[KBD_ROWS]; /* debounced state, bit c = key dow
 static volatile uint32_t s_scans;            /* completed scans since init */
 static kbd_select_t *s_selects[KBD_MAX_SELECTS]; /* under s_readers_lock */
 static SemaphoreHandle_t s_readers_lock;
+static uint8_t s_sources = 1; /* bit n: source n in use; the board's always. Under s_readers_lock */
 
 static esp_err_t mcp_write_pair(uint8_t reg, uint8_t a, uint8_t b)
 {
@@ -236,16 +243,23 @@ static void select_notify(int fd)
     }
 }
 
-/* Hand a key code to every open reader; a full queue drops the key. */
-static void key_publish(uint8_t code)
+/* Hand a key code to every open reader of source `src`; a full queue
+ * drops the key. */
+static void key_publish_to(int src, uint8_t code)
 {
     xSemaphoreTake(s_readers_lock, portMAX_DELAY);
     for (int i = 0; i < KBD_MAX_READERS; i++) {
-        if (s_readers[i].buf && xStreamBufferSend(s_readers[i].buf, &code, 1, 0) == 1) {
+        if (s_readers[i].buf && s_readers[i].src == src && xStreamBufferSend(s_readers[i].buf, &code, 1, 0) == 1) {
             select_notify(i);
         }
     }
     xSemaphoreGive(s_readers_lock);
+}
+
+/* The board's keys: source 0. */
+static void key_publish(uint8_t code)
+{
+    key_publish_to(0, code);
 }
 
 void keyboard_inject(uint8_t code)
@@ -253,6 +267,151 @@ void keyboard_inject(uint8_t code)
     if (s_readers_lock) {
         key_publish(code);
     }
+}
+
+/* ---- key sources -------------------------------------------------------- */
+
+const char *keyboard_source_path(int src, char *buf)
+{
+    if (src <= 0) {
+        return KBD_DEV_PATH;
+    }
+    snprintf(buf, KBD_SOURCE_PATH_MAX, "%s/%u", KBD_DEV_PATH, (unsigned)src % 10u); /* 1..KBD_MAX_SOURCES-1 */
+    return buf;
+}
+
+int keyboard_source_new(void)
+{
+    if (!s_readers_lock) {
+        return -1;
+    }
+    int src = -1;
+    xSemaphoreTake(s_readers_lock, portMAX_DELAY);
+    for (int n = 1; n < KBD_MAX_SOURCES && src < 0; n++) {
+        if (!(s_sources & (1u << n))) {
+            s_sources |= 1u << n;
+            src = n;
+        }
+    }
+    xSemaphoreGive(s_readers_lock);
+    return src;
+}
+
+void keyboard_source_free(int src)
+{
+    if (src > 0 && src < KBD_MAX_SOURCES && s_readers_lock) {
+        xSemaphoreTake(s_readers_lock, portMAX_DELAY);
+        s_sources &= ~(1u << src);
+        xSemaphoreGive(s_readers_lock);
+    }
+}
+
+void keyboard_source_put(int src, uint8_t code)
+{
+    if (src > 0 && src < KBD_MAX_SOURCES && s_readers_lock && (s_sources & (1u << src))) {
+        key_publish_to(src, code);
+    }
+}
+
+/* ---- a terminal's bytes as keys ----------------------------------------- */
+
+#define ESC 0x1b
+
+/* The key a complete escape sequence stands for, 0 for none. */
+static uint8_t term_seq_key(const uint8_t *s, int n)
+{
+    if (n == 3 && (s[1] == '[' || s[1] == 'O')) { /* CSI x, SS3 x */
+        switch (s[2]) {
+        case 'A': return KEY_MK_P_TO_X; /* Up */
+        case 'B': return KEY_MK_X_TO_P; /* Down */
+        case 'H': return KEY_MK_HOME;
+        case 'F': return KEY_MK_END;
+        default: return 0;
+        }
+    }
+    if (n == 4 && s[1] == '[' && s[3] == '~') { /* CSI n ~ */
+        switch (s[2]) {
+        case '1': case '7': return KEY_MK_HOME;
+        case '4': case '8': return KEY_MK_END;
+        default: return 0;
+        }
+    }
+    return 0;
+}
+
+/* A sequence is complete at its final byte: '@'..'~' after "ESC [" (its
+ * parameters are digits and ';'), any byte after "ESC O". */
+static bool term_seq_done(const uint8_t *s, int n)
+{
+    if (n < 3) {
+        return false;
+    }
+    if (s[1] == 'O') {
+        return true;
+    }
+    return s[n - 1] >= '@' && s[n - 1] <= '~';
+}
+
+/* The digits as the board's keys send them: programs read KEY_MK_0..9. */
+static const uint8_t s_term_digits[10] = {
+    KEY_MK_0, KEY_MK_1, KEY_MK_2, KEY_MK_3, KEY_MK_4,
+    KEY_MK_5, KEY_MK_6, KEY_MK_7, KEY_MK_8, KEY_MK_9,
+};
+
+static void term_byte(int src, uint8_t c)
+{
+    if (c == '\r' || c == '\n') {
+        keyboard_source_put(src, KEY_MK_ENTER);
+    } else if (c == 0x7f || c == 0x08) {
+        keyboard_source_put(src, KEY_MK_STEP_BCK); /* Backspace: ←ШГ, every input's delete */
+    } else if (c == ESC) {
+        keyboard_source_put(src, KEY_ESC);
+    } else if (c >= '0' && c <= '9') {
+        keyboard_source_put(src, s_term_digits[c - '0']);
+    } else if (c == '\t' || c == 0x04 || (c >= 0x20 && c < 0x7f)) {
+        keyboard_source_put(src, c);
+    } /* other control bytes and UTF-8: no key */
+}
+
+void keyboard_term_feed(int src, kbd_term_t *t, const uint8_t *data, size_t len)
+{
+    for (size_t i = 0; i < len; i++) {
+        uint8_t c = data[i];
+        if (t->len == 0) {
+            if (c == ESC) {
+                t->seq[t->len++] = c;
+            } else if (c == '\n' && t->cr) {
+                /* CR LF: one Enter */
+            } else {
+                term_byte(src, c);
+            }
+            t->cr = c == '\r';
+            continue;
+        }
+        t->cr = false;
+        if (t->len == 1 && c != '[' && c != 'O') { /* Esc, then something else */
+            t->len = 0;
+            term_byte(src, ESC);
+            i--; /* that byte again, on its own */
+            continue;
+        }
+        t->seq[t->len++] = c;
+        if (term_seq_done(t->seq, t->len) || t->len == (int)sizeof(t->seq)) {
+            uint8_t key = term_seq_key(t->seq, t->len);
+            if (key) {
+                keyboard_source_put(src, key);
+            }
+            t->len = 0;
+        }
+    }
+}
+
+void keyboard_term_idle(int src, kbd_term_t *t)
+{
+    if (t->len == 1) { /* Esc and nothing after it: the Esc key */
+        term_byte(src, ESC);
+    }
+    t->len = 0;
 }
 
 /* The chord `a` and `b` make, or 0. */
@@ -416,9 +575,15 @@ static bool reader_valid(int fd)
 
 static int kbrd_open(void *ctx, const char *path, int flags, int mode)
 {
+    int src = 0; /* "" or "/": the board; "/<n>": source n */
     if (path[0] != '\0' && strcmp(path, "/") != 0) {
-        errno = ENOENT;
-        return -1;
+        char *end = NULL;
+        long n = path[0] == '/' ? strtol(path + 1, &end, 10) : -1;
+        if (n <= 0 || n >= KBD_MAX_SOURCES || !end || *end || !(s_sources & (1u << n))) {
+            errno = ENOENT;
+            return -1;
+        }
+        src = (int)n;
     }
     if ((flags & O_ACCMODE) != O_RDONLY) {
         errno = EACCES;
@@ -434,6 +599,7 @@ static int kbrd_open(void *ctx, const char *path, int flags, int mode)
         if (!s_readers[fd].buf) {
             s_readers[fd].buf = buf;
             s_readers[fd].nonblock = (flags & O_NONBLOCK) != 0;
+            s_readers[fd].src = (uint8_t)src;
             xSemaphoreGive(s_readers_lock);
             return fd;
         }

@@ -12,12 +12,18 @@
  * 3...; one spawned by process P gets P * 10 + 1, P * 10 + 2... (11, 12,
  * 111, 213), the lowest number its parent has free. PID 0 is the kernel.
  *
- * FILO: the newest process still running is the active one. It gets the
- * keys (sys_getkey(), read() of /dev/tty); the others wait for them. A
- * process spawned in the background (SYS_SPAWN_BG) is never the active
- * one: the keys stay with its parent.
- * Every process draws on the tty it was given: the kernel's, which its
- * children share.
+ * Terminals: a process runs on a terminal -- the board's (its panel tty
+ * and keyboard) or a remote one (exec_term_add(): an SSH session's tty and
+ * key source). It draws on the tty it was given, which its children share,
+ * and reads the keys of its terminal: open() of KBD_DEV_PATH in a process
+ * of a remote terminal gives that terminal's key source. The monitor and
+ * the system's chords are the board's only.
+ *
+ * FILO, per terminal: the newest process still running on a terminal is
+ * its active one. It gets the terminal's keys (sys_getkey(), read() of
+ * /dev/tty); the others wait for them. A process spawned in the
+ * background (SYS_SPAWN_BG) is never the active one: the keys stay with
+ * its parent.
  *
  * Ending: a process ends when main() returns or it calls sys_exit()
  * (longjmp() back here). Its children are killed first, then the
@@ -130,6 +136,8 @@ _Static_assert(SYS_KEY_ENTER == KEY_MK_ENTER && SYS_KEY_ESC == KEY_ESC,
 #define KERNEL_PRIORITY 2  /* the kernel task, on CPU0 */
 #define MAX_GIVE_FDS  16   /* descriptors sys_spawn_ex() hands over */
 #define MAX_ATEXIT    8    /* atexit() handlers of a process */
+#define MAX_TERMS     (1 + EXEC_MAX_REMOTE) /* the board's and the remote ones */
+#define TERM_BOARD    0
 
 _Static_assert(SYS_PIPE_BUF == PIPE_SIZE, "macjr.h SYS_PIPE_BUF out of sync with pipedev.h");
 
@@ -149,6 +157,7 @@ typedef struct {
   bool psram_stack;    /* its task was made with ...WithCaps(): delete it so */
   char name[configMAX_TASK_NAME_LEN];
   macjr_tty_t *tty;
+  int term;            /* its terminal: s_terms[] index */
   macjr_main_t entry;
   esp_elf_t elf;       /* the program loaded, if `loaded` */
   bool loaded;
@@ -169,11 +178,19 @@ typedef struct {
   volatile bool ending;
 } proc_t;
 
+/* A terminal: the board's (TERM_BOARD, any tty not added) or a remote one. */
+typedef struct {
+  bool used;
+  macjr_tty_t *tty; /* a remote one's; NULL for the board's */
+  int src;          /* its key source (keyboard.h) */
+  int kbd;          /* its active process's keys (one queue for all of them) */
+  int owner;        /* PID that read them last: a new one drops the rest */
+} term_t;
+
 static proc_t s_procs[EXEC_MAX_PROCS];
-static SemaphoreHandle_t s_lock; /* the table's states, PIDs, tasks */
+static term_t s_terms[MAX_TERMS] = {[TERM_BOARD] = {.used = true, .kbd = -1, .owner = -1}};
+static SemaphoreHandle_t s_lock; /* the table's states, PIDs, tasks; the terminals */
 static uint32_t s_seq;
-static int s_kbd = -1;       /* the active process's keys (one queue for all) */
-static int s_kbd_owner = -1; /* PID that read them last: a new one drops the rest */
 static bool s_card_taken;    /* a program took the SD card away from the filesystem */
 
 /* ---- the process table ---------------------------------------------- */
@@ -206,13 +223,13 @@ static proc_t *find(int pid) {
   return NULL;
 }
 
-/* The newest running process in the foreground: it gets the keys. NULL
- * if none (only background ones run). */
-static proc_t *active(void) {
+/* The newest running process in the foreground of terminal `term`: it
+ * gets its keys. NULL if none (only background ones run). */
+static proc_t *active(int term) {
   proc_t *best = NULL;
   for (int i = 0; i < EXEC_MAX_PROCS; i++) {
     proc_t *p = &s_procs[i];
-    if (p->state == P_RUN && !p->bg && (!best || p->seq > best->seq)) {
+    if (p->state == P_RUN && !p->bg && p->term == term && (!best || p->seq > best->seq)) {
       best = p;
     }
   }
@@ -361,6 +378,11 @@ static void delay_ticks(TickType_t ticks) {
 /* open() for a process: EMFILE once it has MAX_FDS open (a descriptor it
  * isn't known to have would outlive it, and couldn't be handed over). */
 int exec_open(const char *path, int flags, int mode) {
+  proc_t *p = current();
+  char kbd[KBD_SOURCE_PATH_MAX];
+  if (p && p->term != TERM_BOARD && path && strcmp(path, KBD_DEV_PATH) == 0) {
+    path = keyboard_source_path(s_terms[p->term].src, kbd); /* its terminal's keys */
+  }
   int fd = open(path, flags, mode);
   if (fd >= 0 && !fd_track(fd, true)) {
     close(fd);
@@ -548,29 +570,43 @@ static void wait_monitor_closed(void) {
   }
 }
 
-/* The next key for process `p` if it is the active one: waiting at most
- * `wait_us` (0: only what is there). -EAGAIN if none, or if `p` isn't
- * active (then it doesn't take any). The queue is shared, so when another
- * process starts reading, what the last one left is dropped. */
+/* The monitor has the keys of process `p`'s terminal: it is open and `p`
+ * is on the board's. */
+static bool monitor_has_keys(const proc_t *p) {
+  return p->term == TERM_BOARD && monitor_is_open();
+}
+
+bool exec_monitor_is_open(void) {
+  proc_t *p = current();
+  return p ? monitor_has_keys(p) : monitor_is_open();
+}
+
+/* The next key for process `p` if it is the active one of its terminal:
+ * waiting at most `wait_us` (0: only what is there). -EAGAIN if none, or
+ * if `p` isn't active (then it doesn't take any). The queue is shared, so
+ * when another process starts reading, what the last one left is
+ * dropped. */
 static int take_key(proc_t *p, int64_t wait_us) {
-  if (s_kbd < 0 || monitor_is_open() || active() != p) {
+  term_t *t = &s_terms[p->term];
+  int kbd = t->kbd;
+  if (kbd < 0 || monitor_has_keys(p) || active(p->term) != p) {
     return -EAGAIN;
   }
   uint8_t code;
-  if (s_kbd_owner != p->pid) {
-    while (read(s_kbd, &code, 1) == 1) {
+  if (t->owner != p->pid) {
+    while (read(kbd, &code, 1) == 1) {
     }
-    s_kbd_owner = p->pid;
+    t->owner = p->pid;
   }
   for (;;) {
     fd_set set;
     FD_ZERO(&set);
-    FD_SET(s_kbd, &set);
+    FD_SET(kbd, &set);
     struct timeval tv = {.tv_sec = 0, .tv_usec = (suseconds_t)wait_us};
-    if (select(s_kbd + 1, &set, NULL, NULL, &tv) <= 0 || read(s_kbd, &code, 1) != 1) {
+    if (select(kbd + 1, &set, NULL, NULL, &tv) <= 0 || read(kbd, &code, 1) != 1) {
       return -EAGAIN;
     }
-    if (!monitor_is_open() && !KBD_IS_CHORD(code)) {
+    if (!monitor_has_keys(p) && !KBD_IS_CHORD(code)) {
       return code; /* the chords belong to the system */
     }
     wait_us = 0; /* a chord or a monitor key: see if more is there */
@@ -585,7 +621,7 @@ int sys_getkey(void) {
     if (key >= 0) {
       return key;
     }
-    if (!p || active() != p || monitor_is_open()) {
+    if (!p || active(p->term) != p || monitor_has_keys(p)) {
       delay_ticks(pdMS_TO_TICKS(KILL_POLL_MS));
     }
   }
@@ -601,6 +637,11 @@ int exec_tty_key(bool block) {
   }
   kill_check();
   return take_key(p, 0);
+}
+
+macjr_tty_t *exec_tty(void) {
+  proc_t *p = current();
+  return p ? p->tty : NULL;
 }
 
 unsigned sys_millis(void) {
@@ -869,7 +910,6 @@ static uintptr_t resolve(const char *name) {
  * only once the host can't reach it. */
 static void system_release(void) {
   exec_hw_release(); /* ADC units, PWM channels */
-  ttydev_attach(NULL);
   monitor_set_enabled(true);
   usbdev_stop();
   mic_uac_stop();
@@ -956,9 +996,12 @@ static void finish(proc_t *p) {
   }
   lock();
   p->state = P_ENDED;
+  /* the last one, not counting a remote terminal's first process (its
+   * shell): those stay for the session and take nothing from the system */
   bool last = true;
   for (int i = 0; i < EXEC_MAX_PROCS; i++) {
-    if (s_procs[i].state == P_RUN || s_procs[i].state == P_LOADING) {
+    const proc_t *q = &s_procs[i];
+    if ((q->state == P_RUN || q->state == P_LOADING) && !(q->term != TERM_BOARD && q->ppid == EXEC_PID_KERNEL)) {
       last = false;
     }
   }
@@ -1026,7 +1069,7 @@ static void kernel_task(void *arg) {
         continue;
       }
       lock();
-      proc_t *a = active();
+      proc_t *a = active(TERM_BOARD);
       if (a) {
         ESP_LOGW(TAG, "F+Cx: killing %s (pid %d)", a->name, a->pid);
         mark_kill(a->pid);
@@ -1080,7 +1123,7 @@ static void kernel_task(void *arg) {
       size_t in = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
       if (ps < HEAP_RESERVE_SPIRAM || in < HEAP_RESERVE_INTERNAL) {
         lock();
-        proc_t *a = active();
+        proc_t *a = active(TERM_BOARD);
         if (a && !a->kill) {
           ESP_LOGW(TAG, "heap low (PSRAM %u, internal %u B free): killing %s (pid %d)", (unsigned)ps,
                    (unsigned)in, a->name, a->pid);
@@ -1118,12 +1161,87 @@ static esp_err_t kernel_start(void) {
     return ESP_OK;
   }
   elf_set_symbol_resolver(resolve);
-  s_kbd = open(KBD_DEV_PATH, O_RDONLY | O_NONBLOCK);
+  s_terms[TERM_BOARD].kbd = open(KBD_DEV_PATH, O_RDONLY | O_NONBLOCK);
   if (xTaskCreatePinnedToCore(kernel_task, "kernel", 3072, NULL, KERNEL_PRIORITY, NULL, 0) != pdPASS) {
     ESP_LOGE(TAG, "no kernel task: F+Cx won't kill");
   }
   started = true;
   return ESP_OK;
+}
+
+/* The terminal of tty `tty`: a remote one added for it, else the board's.
+ * Under the lock. */
+static int term_of(const macjr_tty_t *tty) {
+  for (int i = 1; i < MAX_TERMS; i++) {
+    if (s_terms[i].used && s_terms[i].tty == tty) {
+      return i;
+    }
+  }
+  return TERM_BOARD;
+}
+
+esp_err_t exec_term_add(macjr_tty_t *tty, int kbd_src) {
+  if (!tty || kbd_src <= 0) {
+    return ESP_ERR_INVALID_ARG;
+  }
+  esp_err_t ret = kernel_start();
+  if (ret != ESP_OK) {
+    return ret;
+  }
+  char path[KBD_SOURCE_PATH_MAX];
+  int kbd = open(keyboard_source_path(kbd_src, path), O_RDONLY | O_NONBLOCK);
+  if (kbd < 0) {
+    return ESP_ERR_NOT_FOUND;
+  }
+  lock();
+  int at = -1;
+  for (int i = 1; i < MAX_TERMS && at < 0; i++) {
+    if (!s_terms[i].used) {
+      at = i;
+    }
+  }
+  if (at > 0) {
+    s_terms[at] = (term_t){.used = true, .tty = tty, .src = kbd_src, .kbd = kbd, .owner = -1};
+  }
+  unlock();
+  if (at < 0) {
+    close(kbd);
+    return ESP_ERR_INVALID_STATE;
+  }
+  return ESP_OK;
+}
+
+void exec_term_remove(macjr_tty_t *tty) {
+  if (!s_lock) {
+    return;
+  }
+  lock();
+  int t = term_of(tty);
+  int kbd = -1;
+  if (t != TERM_BOARD) {
+    kbd = s_terms[t].kbd;
+    s_terms[t] = (term_t){0};
+  }
+  unlock();
+  if (kbd >= 0) {
+    close(kbd);
+  }
+}
+
+int exec_term_interrupt(macjr_tty_t *tty, int keep) {
+  if (!s_lock) {
+    return 0;
+  }
+  lock();
+  proc_t *a = active(term_of(tty));
+  int pid = 0;
+  if (a && a->pid != keep && !a->kill) {
+    pid = a->pid;
+    ESP_LOGW(TAG, "interrupt: killing %s (pid %d)", a->name, pid);
+    mark_kill(pid); /* it ends on its own; the kernel task sees to one that doesn't */
+  }
+  unlock();
+  return pid;
 }
 
 /* The lowest free PID under `ppid`, -1 if all nine are taken. */
@@ -1233,6 +1351,7 @@ static esp_err_t spawn(macjr_tty_t *tty, const char *path, macjr_main_t entry, i
   p->ppid = ppid;
   p->std = -1;
   p->bg = opts && (opts->flags & SYS_SPAWN_BG);
+  p->term = parent ? parent->term : term_of(tty);
   for (int i = 0; i < MAX_FDS; i++) {
     p->fds[i] = -1;
   }
@@ -1281,12 +1400,11 @@ static esp_err_t spawn(macjr_tty_t *tty, const char *path, macjr_main_t entry, i
     if (p->psram_stack) {
       ESP_LOGI(TAG, "%s: %u-byte stack in PSRAM", p->name, stack);
     }
-    ttydev_attach(tty);
     lock(); /* running from the moment its task exists */
     p->state = P_RUN;
     p->seq = ++s_seq;
     if (!p->bg) {
-      s_kbd_owner = -1; /* fresh keys: none from before it (its PID may be reused) */
+      s_terms[p->term].owner = -1; /* fresh keys: none from before it (its PID may be reused) */
     }
     BaseType_t made =
       p->psram_stack ? xTaskCreatePinnedToCoreWithCaps(proc_task, p->name, stack, p, EXEC_PRIORITY, &p->task,
@@ -1385,7 +1503,7 @@ int exec_procs(exec_proc_info_t *out, int max) {
     return 0;
   }
   lock(); /* tasks are deleted under it: the handles stay valid here */
-  proc_t *a = active(), *list[EXEC_MAX_PROCS];
+  proc_t *list[EXEC_MAX_PROCS];
   int k = 0;
   for (int i = 0; i < EXEC_MAX_PROCS; i++) {
     if (s_procs[i].state == P_RUN || s_procs[i].state == P_ENDED) {
@@ -1400,7 +1518,8 @@ int exec_procs(exec_proc_info_t *out, int max) {
     proc_t *p = list[n];
     out[n].pid = p->pid;
     out[n].ppid = p->ppid;
-    out[n].state = p->state == P_ENDED ? 'Z' : p == a ? 'R' : 'S';
+    out[n].state = p->state == P_ENDED ? 'Z' : p == active(p->term) ? 'R' : 'S';
+    out[n].term = p->term;
     out[n].runtime = 0;
     if (p->task) {
       TaskStatus_t st;

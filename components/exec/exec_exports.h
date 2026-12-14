@@ -2,6 +2,7 @@
 #define MACJR_EXEC_EXPORTS_H
 
 #include <stdarg.h>
+#include <stdbool.h>
 #include <stddef.h>
 #include <sys/select.h>
 #include <sys/types.h>
@@ -36,6 +37,10 @@ int exec_printf(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 int exec_vprintf(const char *fmt, va_list ap);
 int exec_puts(const char *s);
 int exec_putchar(int c);
+
+/* monitor_is_open() for a program: the monitor takes only the board's
+ * keys, so false for a process on a remote terminal. */
+bool exec_monitor_is_open(void);
 
 /* sdcard_open_raw() for a program: closes the db first, and the card comes
  * back (filesystem, db) when the program ends, however it ends. */

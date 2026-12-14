@@ -8,12 +8,17 @@
  * waiting and not `block`, -EPERM outside the program's task. */
 int exec_tty_key(bool block);
 
+/* The calling process's tty: what its /dev/tty descriptors reach. NULL in
+ * the kernel. */
+#include "tty/tty.h"
+macjr_tty_t *exec_tty(void);
+
 /* A blocking driver call (pipedev.c) waits in slices this long and calls
  * exec_kill_point() in between. */
 #define EXEC_KILL_POLL_MS 50
 
-/* True if the calling process is being killed (false in the kernel). */
-bool exec_kill_pending(void);
+/* exec_kill_pending(): exec.h */
+#include "exec.h"
 
 /* End the calling process here if it is being killed (sys_exit() with
  * EXEC_KILLED: nothing after it runs). Holding no lock, no turn. Does

@@ -11,6 +11,7 @@
 
 #include "tty/hal_blit.h"
 #include "tty/tty.h"
+#include "esp_err.h"
 
 /* Default termios: like a typical Linux tty in cooked mode -- ICRNL on
  * input, ONLCR on output, ICANON+ECHO+ECHOE+ISIG, ^C/^\/DEL/^D as the
@@ -111,6 +112,12 @@ static int s_badge_len; /* cells, brackets included; 0: none */
  * (drawn as part of the blit) stays visually in sync even if nothing else
  * on that row changed. A tty in the background keeps its dirty rows. */
 void macjr_display_flush(macjr_tty_t *tty) {
+  if (tty && tty->sink) {
+    xSemaphoreTake(tty->vc_lock, portMAX_DELAY);
+    macjr_tty_stream_flush(tty);
+    xSemaphoreGive(tty->vc_lock);
+    return;
+  }
   if (!tty || !tty->hal) {
     return;
   }
@@ -165,8 +172,8 @@ void macjr_tty_set_badge(const char *label, uint8_t fg) {
 }
 
 macjr_tty_t *macjr_tty_set_front(macjr_tty_t *tty) {
-  if (!tty) {
-    return NULL;
+  if (!tty || tty->sink) {
+    return NULL; /* a stream tty is never on the display */
   }
   xSemaphoreTake(s_front_lock, portMAX_DELAY);
   macjr_tty_t *prev = s_front;
@@ -179,12 +186,13 @@ macjr_tty_t *macjr_tty_set_front(macjr_tty_t *tty) {
   return prev;
 }
 
-/* Allocate a tty sized to fill hal's pixel surface with glyph_w x glyph_h
- * cells, then bring up the console/termios/line-discipline state. Every
+/* Allocate a tty of cols x rows cells drawn on `hal`, or sent to `sink`
+ * (hal NULL), then bring up the console/termios/line-discipline state. Every
  * allocation/RTOS-object failure unwinds everything allocated so far before
  * returning NULL -- there's no partial/leaked tty on the failure path. */
-macjr_tty_t *macjr_tty_create(macjr_hal_display_t *hal, int glyph_w, int glyph_h) {
-  if (!hal || glyph_w <= 0 || glyph_h <= 0) {
+static macjr_tty_t *tty_new(macjr_hal_display_t *hal, int cols, int rows, int glyph_w, int glyph_h,
+                            macjr_tty_sink_t sink, void *sink_ctx) {
+  if (cols < 1 || rows < 1) {
     return NULL;
   }
 
@@ -203,13 +211,9 @@ macjr_tty_t *macjr_tty_create(macjr_hal_display_t *hal, int glyph_w, int glyph_h
   tty->hal = hal;
   tty->glyph_w = glyph_w;
   tty->glyph_h = glyph_h;
-
-  int cols = hal->width_px / glyph_w;
-  int rows = hal->height_px / glyph_h;
-  if (cols < 1 || rows < 1) {
-    free(tty);
-    return NULL;
-  }
+  tty->sink = sink;
+  tty->sink_ctx = sink_ctx;
+  tty->sink_cursor = -1;
 
   tty->cell_storage = (macjr_cell_t *)calloc((size_t)rows * (size_t)cols, sizeof(macjr_cell_t));
   if (!tty->cell_storage) {
@@ -255,8 +259,8 @@ macjr_tty_t *macjr_tty_create(macjr_hal_display_t *hal, int glyph_w, int glyph_h
   termios_default(&tty->term);
   tty->ws.ws_row = (uint16_t)rows;
   tty->ws.ws_col = (uint16_t)cols;
-  tty->ws.ws_xpixel = (uint16_t)hal->width_px;
-  tty->ws.ws_ypixel = (uint16_t)hal->height_px;
+  tty->ws.ws_xpixel = (uint16_t)(cols * glyph_w);
+  tty->ws.ws_ypixel = (uint16_t)(rows * glyph_h);
 
   macjr_ldisc_init(&tty->ldisc, tty);
 
@@ -267,15 +271,78 @@ macjr_tty_t *macjr_tty_create(macjr_hal_display_t *hal, int glyph_w, int glyph_h
   return tty;
 }
 
+/* Allocate a tty sized to fill hal's pixel surface with glyph_w x glyph_h
+ * cells. */
+macjr_tty_t *macjr_tty_create(macjr_hal_display_t *hal, int glyph_w, int glyph_h) {
+  if (!hal || glyph_w <= 0 || glyph_h <= 0) {
+    return NULL;
+  }
+  return tty_new(hal, hal->width_px / glyph_w, hal->height_px / glyph_h, glyph_w, glyph_h, NULL, NULL);
+}
+
+macjr_tty_t *macjr_tty_create_stream(int cols, int rows, macjr_tty_sink_t sink, void *ctx) {
+  if (!sink) {
+    return NULL;
+  }
+  return tty_new(NULL, cols, rows, 8, 16, sink, ctx);
+}
+
+int macjr_tty_resize(macjr_tty_t *tty, int cols, int rows) {
+  if (!tty || !tty->sink || cols < 1 || rows < 1) {
+    return ESP_ERR_INVALID_ARG;
+  }
+  int words = (rows + 31) / 32;
+  macjr_cell_t *cells = (macjr_cell_t *)calloc((size_t)rows * (size_t)cols, sizeof(macjr_cell_t));
+  uint32_t *dirty = (uint32_t *)calloc((size_t)words, sizeof(uint32_t));
+  if (!cells || !dirty) {
+    free(cells);
+    free(dirty);
+    return ESP_ERR_NO_MEM;
+  }
+  xSemaphoreTake(tty->vc_lock, portMAX_DELAY);
+  macjr_vc_t *vc = &tty->vc;
+  for (int i = 0; i < rows * cols; i++) {
+    cells[i] = (macjr_cell_t){.ch = ' ', .fg = vc->fg, .bg = vc->bg};
+  }
+  for (int r = 0; r < rows && r < vc->rows; r++) {
+    memcpy(&cells[r * cols], &vc->cells[r * vc->cols], (size_t)(cols < vc->cols ? cols : vc->cols) * sizeof(macjr_cell_t));
+  }
+  free(tty->cell_storage);
+  free(tty->row_dirty);
+  tty->cell_storage = cells;
+  tty->row_dirty = dirty;
+  tty->row_dirty_words = words;
+  vc->cells = cells;
+  vc->rows = rows;
+  vc->cols = cols;
+  if (vc->cursor_r >= rows) {
+    vc->cursor_r = rows - 1;
+  }
+  if (vc->cursor_c >= cols) {
+    vc->cursor_c = cols - 1;
+  }
+  vc->wrap_pending = false;
+  tty->ws.ws_row = (uint16_t)rows;
+  tty->ws.ws_col = (uint16_t)cols;
+  tty->ws.ws_xpixel = (uint16_t)(cols * tty->glyph_w);
+  tty->ws.ws_ypixel = (uint16_t)(rows * tty->glyph_h);
+  memset(tty->row_dirty, 0xFF, (size_t)words * sizeof(uint32_t));
+  tty->sink_started = false; /* clear the terminal, then repaint it whole */
+  xSemaphoreGive(tty->vc_lock);
+  return ESP_OK;
+}
+
 void macjr_tty_destroy(macjr_tty_t *tty) {
   if (!tty) {
     return;
   }
-  xSemaphoreTake(s_front_lock, portMAX_DELAY);
-  if (s_front == tty) {
-    s_front = NULL;
+  if (s_front_lock) {
+    xSemaphoreTake(s_front_lock, portMAX_DELAY);
+    if (s_front == tty) {
+      s_front = NULL;
+    }
+    xSemaphoreGive(s_front_lock);
   }
-  xSemaphoreGive(s_front_lock);
   if (tty->raw_q) {
     vQueueDelete(tty->raw_q);
   }

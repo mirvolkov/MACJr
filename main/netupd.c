@@ -357,6 +357,8 @@ esp_err_t netupd_start(void) {
   cfg.recv_wait_timeout = 30;    /* flash erases can hold a write for a while */
   cfg.send_wait_timeout = 30;
   cfg.lru_purge_enable = true;
+  cfg.max_open_sockets = 4;      /* deploy.py is one request at a time; lwIP's 10 sockets
+                                    are shared with sshd (a listener + a socket a session) */
   cfg.uri_match_fn = httpd_uri_match_wildcard;
 
   esp_err_t err = httpd_start(&s_server, &cfg);
