@@ -94,12 +94,22 @@ static void out_glyph(out_t *o, uint16_t ch) {
   }
 }
 
-/* SGR for ANSI colors 0-15 (8-15: the bright ones). */
+/* SGR for ANSI colors 0-15 (8-15: the bright ones). A bright color goes
+ * as its plain one and then the bright code (90-97 / 100-107): a terminal
+ * that doesn't know the bright codes (a VT102 one, minicom) ignores them
+ * and keeps the plain color rather than its default gray. Dark gray (8)
+ * falls back to light gray, not to black on black. */
 static void out_colors(out_t *o, uint8_t fg, uint8_t bg) {
-  char s[24];
-  int f = fg < 8 ? 30 + fg : 90 + (fg - 8);
-  int b = bg < 8 ? 40 + bg : 100 + (bg - 8);
-  snprintf(s, sizeof(s), "\x1b[0;%d;%dm", f, b);
+  char s[40];
+  int n = snprintf(s, sizeof(s), "\x1b[0;%d", fg < 8 ? 30 + fg : fg == 8 ? 37 : 30 + (fg - 8));
+  if (fg >= 8) {
+    n += snprintf(s + n, sizeof(s) - n, ";%d", 90 + (fg - 8));
+  }
+  n += snprintf(s + n, sizeof(s) - n, ";%d", 40 + (bg & 7));
+  if (bg >= 8) {
+    n += snprintf(s + n, sizeof(s) - n, ";%d", 100 + (bg - 8));
+  }
+  snprintf(s + n, sizeof(s) - n, "m");
   out_str(o, s);
 }
 

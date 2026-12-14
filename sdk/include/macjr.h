@@ -95,6 +95,12 @@ typedef int (*macjr_main_t)(int argc, char *argv[], macjr_tty_t *tty);
 #define MACJR_PARAMS(text) \
   __attribute__((visibility("default"))) const char macjr_params[] = text
 
+/* The MACJR_PARAMS text of the program at `path`, read from its file
+ * without running it (as the navigator does; sh's `name --help`): into
+ * `buf` (`len` bytes, MACJR_PARAMS_MAX + 1 holds any), terminated. Its
+ * length, 0 if it declares none. */
+size_t sys_params(const char *path, char *buf, size_t len);
+
 /* The firmware's built-in 8x16 font (bold ASCII + CP866), for programs that
  * draw text on the display HAL themselves: glyph c is macjr_font_builtin_8x16[c],
  * 16 rows of one byte, MSB = leftmost pixel. Draw a glyph at (x, y) with

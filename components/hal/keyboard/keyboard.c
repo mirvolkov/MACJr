@@ -84,6 +84,7 @@ static const char *TAG = "keyboard";
  * holds 4 (key beep, monitor, exec's kill watch and sys_getkey() queue). */
 #define KBD_MAX_READERS 16
 #define KBD_QUEUE_BYTES 32     /* per reader; keys are dropped when full */
+#define KBD_QUEUE_REMOTE 1024  /* a remote source's reader: a terminal sends bursts (a paste) */
 #define KBD_MAX_SELECTS 4      /* select() calls waiting at the same time */
 #define KBD_RAW_CX      140    /* matrix code of Cx, published as KEY_ESC */
 
@@ -317,16 +318,21 @@ void keyboard_source_put(int src, uint8_t code)
 
 #define ESC 0x1b
 
-/* The key a complete escape sequence stands for, 0 for none. */
+/* The key a complete escape sequence stands for, 0 for none. The cursor
+ * keys as the board's navigation keys, as programs read them: Up / Down
+ * П→x / x→П, Left / Right ←ШГ / ШГ→ (also Home / End). With Shift, Ctrl
+ * or Alt (CSI 1;5C) they are the same keys. */
 static uint8_t term_seq_key(const uint8_t *s, int n)
 {
-    if (n == 3 && (s[1] == '[' || s[1] == 'O')) { /* CSI x, SS3 x */
-        switch (s[2]) {
+    if ((n == 3 && s[1] == 'O') || (n >= 3 && s[1] == '[' && (n == 3 || s[2] == '1'))) { /* SS3 x, CSI [1;m] x */
+        switch (s[n - 1]) {
         case 'A': return KEY_MK_P_TO_X; /* Up */
         case 'B': return KEY_MK_X_TO_P; /* Down */
+        case 'C': return KEY_MK_STEP_FWD; /* Right: ШГ→ */
+        case 'D': return KEY_MK_STEP_BCK; /* Left: ←ШГ */
         case 'H': return KEY_MK_HOME;
         case 'F': return KEY_MK_END;
-        default: return 0;
+        default: break;
         }
     }
     if (n == 4 && s[1] == '[' && s[3] == '~') { /* CSI n ~ */
@@ -589,7 +595,7 @@ static int kbrd_open(void *ctx, const char *path, int flags, int mode)
         errno = EACCES;
         return -1;
     }
-    StreamBufferHandle_t buf = xStreamBufferCreate(KBD_QUEUE_BYTES, 1);
+    StreamBufferHandle_t buf = xStreamBufferCreate(src ? KBD_QUEUE_REMOTE : KBD_QUEUE_BYTES, 1);
     if (!buf) {
         errno = ENOMEM;
         return -1;
