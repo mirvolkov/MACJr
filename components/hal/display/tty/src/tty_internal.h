@@ -54,7 +54,18 @@ struct macjr_tty {
 
   int glyph_w;
   int glyph_h;
+
+  /* A tty with no display (macjr_tty_create_stream): flushes go to sink. */
+  void (*sink)(void *ctx, const void *buf, size_t len);
+  void *sink_ctx;
+  bool sink_started; /* the terminal's screen has been cleared */
+  int sink_cr;       /* where the terminal's cursor was left */
+  int sink_cc;
+  int sink_cursor;   /* shown (1), hidden (0), not said yet (-1) */
 };
+
+/* Send the changed rows to tty->sink (tty_stream.c). Under tty->vc_lock. */
+void macjr_tty_stream_flush(macjr_tty_t *tty);
 
 /* Reset l to an empty line bound to owner. */
 void macjr_ldisc_init(macjr_ldisc_t *l, macjr_tty_t *owner);

@@ -2,6 +2,7 @@
 #define MACJR_KEYBOARD_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #include "esp_err.h"
@@ -146,6 +147,49 @@ bool keyboard_key_down(uint8_t code);
  * ASCII 1-127 for characters and MK-52 codes for the keys programs know
  * (В↑, Cx, П→x, x→П), and Alt+Enter as KEY_MK_F_ENTER. Any task. */
 void keyboard_inject(uint8_t code);
+
+/*
+ * Key sources: keyboards other than the board's. Source 0 is the board
+ * (the MK-52 keys and a USB keyboard); a remote session (an SSH client)
+ * gets a source of its own, and the programs it runs read that one:
+ * open() of KBD_DEV_PATH "/<n>" (keyboard_source_path()) gives a reader of
+ * source n, with its own queue, select() and O_NONBLOCK like any other.
+ * Keys put to a source reach its readers only.
+ */
+#define KBD_MAX_SOURCES     4  /* the board's included */
+#define KBD_SOURCE_PATH_MAX 16 /* "/dev/kbrd/<n>" and its NUL */
+
+/* "/dev/kbrd/<n>" for source n into `buf` (KBD_SOURCE_PATH_MAX bytes);
+ * KBD_DEV_PATH for 0. */
+const char *keyboard_source_path(int src, char *buf);
+
+/* A new source: 1..KBD_MAX_SOURCES-1, or -1 if all are taken. */
+int keyboard_source_new(void);
+
+/* Give a source back; its readers get nothing more. */
+void keyboard_source_free(int src);
+
+/* Hand `code` to the readers of source `src`. Any task. */
+void keyboard_source_put(int src, uint8_t code);
+
+/* What a terminal sends, as key codes: the state of one byte stream. */
+typedef struct {
+  uint8_t seq[8]; /* an escape sequence under way */
+  int len;
+  bool cr;        /* the last byte was CR: an LF right after it is no key */
+} kbd_term_t;
+
+/* Put the keys a terminal's bytes stand for to source `src`, as the
+ * board's keys would send them: Enter -> В↑, Esc -> Cx, Backspace -> ←ШГ
+ * (every input's delete), Up/Down -> П->x / x->П, Left/Right and
+ * Home/End -> ←ШГ / ШГ-> (with Shift, Ctrl or Alt too);
+ * the digits as the board's digit keys (KEY_MK_0..9: what programs read
+ * for them), the rest of printable ASCII, Tab and ^D as they are; anything
+ * else is dropped. A lone Esc can only be told from the start of a
+ * sequence by what comes next, or by nothing coming: call
+ * keyboard_term_idle() when the line has been quiet a moment. */
+void keyboard_term_feed(int src, kbd_term_t *t, const uint8_t *data, size_t len);
+void keyboard_term_idle(int src, kbd_term_t *t);
 
 #ifdef __cplusplus
 }

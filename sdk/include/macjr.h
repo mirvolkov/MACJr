@@ -95,6 +95,12 @@ typedef int (*macjr_main_t)(int argc, char *argv[], macjr_tty_t *tty);
 #define MACJR_PARAMS(text) \
   __attribute__((visibility("default"))) const char macjr_params[] = text
 
+/* The MACJR_PARAMS text of the program at `path`, read from its file
+ * without running it (as the navigator does; sh's `name --help`): into
+ * `buf` (`len` bytes, MACJR_PARAMS_MAX + 1 holds any), terminated. Its
+ * length, 0 if it declares none. */
+size_t sys_params(const char *path, char *buf, size_t len);
+
 /* The firmware's built-in 8x16 font (bold ASCII + CP866), for programs that
  * draw text on the display HAL themselves: glyph c is macjr_font_builtin_8x16[c],
  * 16 rows of one byte, MSB = leftmost pixel. Draw a glyph at (x, y) with
@@ -128,22 +134,22 @@ void sys_exit(int status) __attribute__((noreturn));
  * kernel's task, after the process's task is gone: it must only give
  * back (free(), close()), never wait or print. At most 8. */
 
-/* Processes. A program runs as a process; it may start others, up to 4
- * processes in all. PIDs: the firmware's (the kernel, PID 0) children are
+/* Processes. A program runs as a process; it may start others, up to 8
+ * processes in all (the board's and the SSH sessions'). PIDs: the firmware's (the kernel, PID 0) children are
  * 1, 2, 3...; the children of process P are P * 10 + 1, P * 10 + 2...
- * (11, 12, 111). The newest process running (not counting those in the
- * background, sys_spawn_ex()) is the active one: it gets the keys, the
- * others wait in sys_getkey(). A child draws on its
- * parent's tty. Errors are negative errno values (errno itself isn't
+ * (11, 12, 111). The newest process running on a terminal (not counting
+ * those in the background, sys_spawn_ex()) is its active one: it gets the
+ * keys, the others wait in sys_getkey(). A child draws on its parent's
+ * tty and reads its terminal's keys: the board's, or an SSH session's. Errors are negative errno values (errno itself isn't
  * available to programs). */
 
 /* Start the program at `path` with argc/argv (copied; 0/NULL: argv[0] =
  * its file name). Returns its PID; -ENOENT (no file), -ENOEXEC (not a
- * program), -ENOMEM, -EAGAIN (4 processes already). */
+ * program), -ENOMEM, -EAGAIN (8 processes already). */
 int sys_spawn(const char *path, int argc, char *argv[]);
 
 /* Wait until child `pid` ends; its exit code goes to `*status` (if not
- * NULL; 137 if it was killed). 0, or -ECHILD if `pid` isn't a child. */
+ * NULL; SYS_KILLED if it was killed). 0, or -ECHILD if `pid` isn't a child. */
 int sys_wait(int pid, int *status);
 
 /* Kill process `pid` and all its children; returns once they are gone.
@@ -180,7 +186,22 @@ int sys_spawn_ex(const char *path, int argc, char *argv[], const sys_spawn_opts_
  * child `pid` is still running. `pid` once it has ended (exit code in
  * `*status`, its slot freed), -ECHILD if it isn't a child. */
 #define SYS_WNOHANG 1
+
+/* The exit code of a killed process (as a shell's 128 + SIGKILL). */
+#define SYS_KILLED 137
 int sys_waitpid(int pid, int *status, int options);
+
+/* The processes there are (all terminals'), as `ps` lists them. */
+typedef struct {
+  int pid, ppid;
+  char state;       /* R active (gets the keys), S running, Z ended */
+  int term;         /* its terminal: 0 the board's, 1.. a remote one */
+  uint32_t runtime; /* run time so far, microseconds (wraps) */
+  char name[16];
+} sys_proc_t;
+
+/* Up to `max` of them, in spawn order; how many. */
+int sys_procs(sys_proc_t *out, int max);
 
 /* Pipes (/dev/pipe): a byte stream from one process to another. Makes a
  * pipe and opens both its ends: fds[0] to read(), fds[1] to write().

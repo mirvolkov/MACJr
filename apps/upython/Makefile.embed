@@ -59,7 +59,9 @@ QSTR_GLOBAL_REQUIREMENTS += $(PINS_HDR)
 # py.mk reads its code/micropython.mk, which adds its sources to the qstr
 # scan as code/<path>.c. The whole code/ tree goes into micropython_embed/ulab
 # (its own includes are relative to it), with ulab.patch applied: hooks
-# the port's fast paths fill in (ulab_fast.c). Its options: mpconfigport.h.
+# the port's fast paths fill in (ulab_fast.c), and numpy's ways that ulab
+# lacks: dtype= as Python's float/int/bool or a name ('uint8'), and
+# a.reshape(2, 3) / a.reshape([2, 3]). Its options: mpconfigport.h.
 ULAB_TOP       := ../../vendor/ulab
 USER_C_MODULES := $(ULAB_TOP)
 SRC_QSTR       += modnumpy.c
@@ -91,5 +93,5 @@ embed-extmod: micropython-embed-package $(PINS_SRC)
 	$(Q)$(RM) -rf $(PACKAGE_DIR)/ulab
 	$(Q)$(MKDIR) -p $(PACKAGE_DIR)/ulab
 	$(Q)cd $(ULAB_TOP)/code && find . -name '*.[ch]' | cpio -pd --quiet $(abspath $(PACKAGE_DIR))/ulab
-	$(ECHO) "- ulab.patch (hooks for the esp-dsp fast paths, ulab_fast.c)"
+	$(ECHO) "- ulab.patch (esp-dsp fast path hooks, ulab_fast.c; numpy-style dtype= and reshape)"
 	$(Q)patch -s -p1 -d $(PACKAGE_DIR)/ulab < ulab.patch

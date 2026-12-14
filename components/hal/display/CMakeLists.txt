@@ -11,6 +11,7 @@ idf_component_register(
     "tty/src/vc.c"
     "tty/src/ldisc_ntty.c"
     "tty/src/tty.c"
+    "tty/src/tty_stream.c"
     "tty/src/header.c"
     "tty/src/list.c"
     "tty/src/window.c"

@@ -20,6 +20,12 @@
  * the previous one. While Wi-Fi is on, main/netupd.c takes a firmware and
  * the programs over the network (apps/tools/deploy.py); the programs live
  * on flash, in the apps partition mounted as /bin (components/exec/appfs.c).
+ *
+ * Remote sessions (components/sshd): while Wi-Fi is up, an SSH server on
+ * port 22 gives a client the shell (/bin/sh.elf, apps/sh) on a tty of the
+ * session's own, the size of the client's terminal; the programs it runs
+ * draw there and read the client's keys. The USB cable gives one too
+ * (main/serterm.c).
  */
 #include <errno.h>
 #include <fcntl.h>
@@ -51,6 +57,10 @@
 #include "net.h"
 #include "ota.h"
 #include "netupd.h"
+#include "sshd.h"
+#include "serterm.h"
+
+#define SHELL EXEC_BIN_DIR "/sh.elf" /* what SSH and USB sessions run (apps/sh) */
 
 static const char *TAG = "MACJR";
 
@@ -120,6 +130,9 @@ static void wifi_task(void *arg) {
         }
       }
       char ip[16];
+      if (net_wifi_status(NULL, ip)) {
+        sshd_start(SHELL); /* sessions run the shell (a no-op once listening) */
+      }
       if (net_wifi_status(NULL, ip) && netupd_start() == ESP_OK) {
         ota_confirm(); /* a firmware updated over Wi-Fi: it can be updated again */
         static char said[16];
@@ -129,6 +142,7 @@ static void wifi_task(void *arg) {
         }
       }
     } else {
+      sshd_stop();
       netupd_stop();
       net_wifi_down(); /* a no-op when already down */
     }
@@ -303,6 +317,10 @@ void app_main(void) {
     wifi_toggle(); /* restarted by a network update: back on Wi-Fi, confirm there */
   } else {
     ota_confirm(); /* up and able to update itself again: keep this firmware */
+  }
+
+  if (serterm_start(SHELL) != ESP_OK) { /* a shell over the USB cable too */
+    ESP_LOGW(TAG, "serterm_start failed, no shell on the USB port");
   }
 
   for (;;) {

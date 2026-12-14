@@ -25,9 +25,6 @@ extern "C" {
  * once it is up. */
 esp_err_t ttydev_init(void);
 
-/* The tty TTY_DEV reaches: the program's while it runs, NULL after. */
-void ttydev_attach(macjr_tty_t *tty);
-
 #ifdef __cplusplus
 }
 #endif

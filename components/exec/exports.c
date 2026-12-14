@@ -9,6 +9,7 @@
  * EXEC_EXPORT_AS() entries stand in for libc/FreeRTOS calls of the same
  * name (see exec_exports.h).
  */
+#include "exec.h"
 #include "exec_exports.h"
 
 #include <dirent.h>
@@ -91,11 +92,14 @@ const struct esp_elfsym g_exec_exports[] = {
   ESP_ELFSYM_EXPORT(sys_waitpid),
   ESP_ELFSYM_EXPORT(sys_pipe),
   ESP_ELFSYM_EXPORT(sys_dup),
+  ESP_ELFSYM_EXPORT(sys_procs),
+  EXEC_EXPORT_AS(sys_params, exec_params),
 
   /* tty (tty/tty.h) */
   ESP_ELFSYM_EXPORT(macjr_tty_write),
   ESP_ELFSYM_EXPORT(macjr_tty_header),
   ESP_ELFSYM_EXPORT(macjr_tty_winsize),
+  ESP_ELFSYM_EXPORT(macjr_tty_vc),
   ESP_ELFSYM_EXPORT(macjr_font_builtin_8x16),
   ESP_ELFSYM_EXPORT(macjr_tty_display),
   ESP_ELFSYM_EXPORT(macjr_display_flush),
@@ -110,7 +114,7 @@ const struct esp_elfsym g_exec_exports[] = {
   ESP_ELFSYM_EXPORT(macjr_tty_window_text),
 
   /* system monitor */
-  ESP_ELFSYM_EXPORT(monitor_is_open),
+  EXEC_EXPORT_AS(monitor_is_open, exec_monitor_is_open), /* false on a remote terminal */
   ESP_ELFSYM_EXPORT(monitor_set_enabled),
 
   /* board HALs */
@@ -179,6 +183,7 @@ const struct esp_elfsym g_exec_exports[] = {
   ESP_ELFSYM_EXPORT(mkdir),
   ESP_ELFSYM_EXPORT(rmdir),
   ESP_ELFSYM_EXPORT(unlink),
+  ESP_ELFSYM_EXPORT(rename),
   ESP_ELFSYM_EXPORT(fcntl),
   ESP_ELFSYM_EXPORT(stat),
   ESP_ELFSYM_EXPORT(fstat),

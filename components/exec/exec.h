@@ -1,6 +1,7 @@
 #ifndef MACJR_EXEC_H
 #define MACJR_EXEC_H
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -34,8 +35,12 @@ esp_err_t exec_apps_info(uint64_t *total, uint64_t *free_bytes);
 #define EXEC_STACK_SIZE 16384 /* internal SRAM: MicroPython runs in 16 KB, as on its ESP32 port;
                                a program may declare more (MACJR_STACK), then in PSRAM */
 
-/* Processes at a time, all of them together. */
-#define EXEC_MAX_PROCS 4
+/* Processes at a time, all of them together (the board's and the remote
+ * sessions'). */
+#define EXEC_MAX_PROCS 8
+
+/* Remote terminals at a time (exec_term_add()). */
+#define EXEC_MAX_REMOTE 3
 
 /* PID of the kernel: the parent of what the firmware spawns. Never killed. */
 #define EXEC_PID_KERNEL 0
@@ -75,14 +80,42 @@ esp_err_t exec_kill(int pid);
 /* A process as exec_procs() lists it. */
 typedef struct {
   int pid, ppid;
-  char state;       /* 'R' active (gets the keys), 'S' running, waiting for them,
-                       'Z' ended, not waited for yet */
+  char state;       /* 'R' active (gets its terminal's keys), 'S' running, waiting
+                       for them, 'Z' ended, not waited for yet */
+  int term;         /* its terminal: 0 the board's, 1.. a remote one */
   uint32_t runtime; /* its task's run time so far, microseconds (wraps) */
   char name[16];
 } exec_proc_info_t;
 
 /* The processes there are, at most `max`, in spawn order; how many. */
 int exec_procs(exec_proc_info_t *out, int max);
+
+/*
+ * Remote terminals: a session (sshd) has a tty of its own -- a stream tty,
+ * macjr_tty_create_stream() -- and a key source (keyboard.h). Added as a
+ * terminal, a process spawned on that tty runs on it, and so do its
+ * children: they draw there, and their keys (sys_getkey(), /dev/tty, an
+ * open() of KBD_DEV_PATH) come from the source, to the terminal's newest
+ * foreground process. The monitor and the board's chords (F + Cx) don't
+ * reach them.
+ */
+
+/* Add `tty` with key source `kbd_src` as a terminal. ESP_ERR_INVALID_STATE
+ * if EXEC_MAX_REMOTE are in use. */
+esp_err_t exec_term_add(macjr_tty_t *tty, int kbd_src);
+
+/* Take the terminal of `tty` away, once no process runs on it any more. */
+void exec_term_remove(macjr_tty_t *tty);
+
+/* ^C on a remote terminal: kill the active process of the terminal of
+ * `tty` (and its children), unless it is `keep` (the session's shell).
+ * Doesn't wait: it ends at its next blocking call, or the kernel deletes
+ * it. The PID killed, 0 if none. */
+int exec_term_interrupt(macjr_tty_t *tty, int keep);
+
+/* True if the calling process is being killed (false in the kernel): a
+ * firmware call that may wait long (a remote tty's output) gives up. */
+bool exec_kill_pending(void);
 
 /* Run the program at `path` as a process of the kernel's (argv[0] = its
  * file name) on a cleared screen and wait for it. Returns as soon as it
