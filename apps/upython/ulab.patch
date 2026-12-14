@@ -1,3 +1,230 @@
+--- a/ndarray.c
++++ b/ndarray.c
+@@ -835,18 +835,7 @@
+     mp_arg_val_t args[MP_ARRAY_SIZE(allowed_args)];
+     mp_arg_parse_all(n_args, pos_args, kw_args, MP_ARRAY_SIZE(allowed_args), allowed_args, args);
+ 
+-    uint8_t _dtype;
+-    #if ULAB_HAS_DTYPE_OBJECT
+-    if(mp_obj_is_type(args[1].u_obj, &ulab_dtype_type)) {
+-        dtype_obj_t *dtype = MP_OBJ_TO_PTR(args[1].u_obj);
+-        _dtype = dtype->dtype;
+-    } else { // this must be an integer defined as a class constant (ulab.numpy.uint8 etc.)
+-        _dtype = mp_obj_get_int(args[1].u_obj);
+-    }
+-    #else
+-    _dtype = mp_obj_get_int(args[1].u_obj);
+-    #endif
+-    return _dtype;
++    return ulab_dtype_of(args[1].u_obj);
+ }
+ 
+ static mp_obj_t ndarray_make_new_core(const mp_obj_type_t *type, size_t n_args, size_t n_kw, const mp_obj_t *args, mp_map_t *kw_args) {
+@@ -2055,7 +2044,23 @@
+     return ndarray_reshape_core(oin, _shape, 0);
+ }
+ 
+-MP_DEFINE_CONST_FUN_OBJ_2(ndarray_reshape_obj, ndarray_reshape);
++// MACJr: as numpy, the shape also as separate sizes, a.reshape(2, 3), or
++// a list, a.reshape([2, 3])
++static mp_obj_t ndarray_reshape_var(size_t n_args, const mp_obj_t *args) {
++    if(n_args > 2) {
++        return ndarray_reshape(args[0], mp_obj_new_tuple(n_args - 1, args + 1));
++    }
++    mp_obj_t shape = args[1];
++    if(mp_obj_is_type(shape, &mp_type_list)) {
++        size_t len;
++        mp_obj_t *items;
++        mp_obj_list_get(shape, &len, &items);
++        shape = mp_obj_new_tuple(len, items);
++    }
++    return ndarray_reshape(args[0], shape);
++}
++
++MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(ndarray_reshape_obj, 2, 1 + ULAB_MAX_DIMS, ndarray_reshape_var);
+ #endif /* NDARRAY_HAS_RESHAPE */
+ #endif /* ULAB_MAX_DIMS > 1 */
+ 
+--- a/ndarray.h
++++ b/ndarray.h
+@@ -251,7 +251,7 @@
+ #if NDARRAY_HAS_RESHAPE
+ mp_obj_t ndarray_reshape_core(mp_obj_t , mp_obj_t , bool );
+ mp_obj_t ndarray_reshape(mp_obj_t , mp_obj_t );
+-MP_DECLARE_CONST_FUN_OBJ_2(ndarray_reshape_obj);
++MP_DECLARE_CONST_FUN_OBJ_VAR_BETWEEN(ndarray_reshape_obj);
+ #endif
+ 
+ #if NDARRAY_HAS_TOBYTES
+--- a/numpy/create.c
++++ b/numpy/create.c
+@@ -150,7 +150,7 @@
+         dtype = NDARRAY_FLOAT;
+     }
+     if(args[3].u_obj != mp_const_none) {
+-        dtype = (uint8_t)mp_obj_get_int(args[3].u_obj);
++        dtype = ulab_dtype_of(args[3].u_obj);
+     }
+ 
+     // bail out, if the range cannot be constructed
+@@ -187,25 +187,7 @@
+     mp_arg_val_t args[MP_ARRAY_SIZE(allowed_args)];
+     mp_arg_parse_all(n_args, pos_args, kw_args, MP_ARRAY_SIZE(allowed_args), allowed_args, args);
+ 
+-    uint8_t _dtype;
+-    #if ULAB_HAS_DTYPE_OBJECT
+-    if(mp_obj_is_type(args[1].u_obj, &ulab_dtype_type)) {
+-        dtype_obj_t *dtype = MP_OBJ_TO_PTR(args[1].u_obj);
+-        _dtype = dtype->dtype;
+-    } else { // this must be an integer defined as a class constant (ulab.numpy.uint8 etc.)
+-        if(args[1].u_obj == mp_const_none) {
+-            _dtype = 0;
+-        } else {
+-            _dtype = mp_obj_get_int(args[1].u_obj);
+-        }
+-    }
+-    #else
+-    if(args[1].u_obj == mp_const_none) {
+-        _dtype = 0;
+-    } else {
+-        _dtype = mp_obj_get_int(args[1].u_obj);
+-    }
+-    #endif
++    uint8_t _dtype = args[1].u_obj == mp_const_none ? 0 : ulab_dtype_of(args[1].u_obj);
+ 
+     if(ulab_tools_mp_obj_is_scalar(args[0].u_obj)) {
+         return args[0].u_obj;
+@@ -468,7 +450,7 @@
+         { MP_QSTR_, MP_ARG_REQUIRED | MP_ARG_INT, { .u_int = 0 } },
+         { MP_QSTR_M, MP_ARG_KW_ONLY | MP_ARG_OBJ, { .u_rom_obj = MP_ROM_NONE } },
+         { MP_QSTR_k, MP_ARG_KW_ONLY | MP_ARG_INT, { .u_int = 0 } },
+-        { MP_QSTR_dtype, MP_ARG_KW_ONLY | MP_ARG_INT, { .u_int = NDARRAY_FLOAT } },
++        { MP_QSTR_dtype, MP_ARG_KW_ONLY | MP_ARG_OBJ, { .u_rom_obj = MP_ROM_INT(NDARRAY_FLOAT) } },
+     };
+ 
+     mp_arg_val_t args[MP_ARRAY_SIZE(allowed_args)];
+@@ -476,7 +458,7 @@
+ 
+     size_t n = args[0].u_int, m;
+     size_t k = args[2].u_int > 0 ? (size_t)args[2].u_int : (size_t)(-args[2].u_int);
+-    uint8_t dtype = args[3].u_int;
++    uint8_t dtype = ulab_dtype_of(args[3].u_obj);
+     if(args[1].u_obj == mp_const_none) {
+         m = n;
+     } else {
+@@ -526,13 +508,13 @@
+     static const mp_arg_t allowed_args[] = {
+         { MP_QSTR_, MP_ARG_REQUIRED | MP_ARG_OBJ, { .u_obj = MP_OBJ_NULL } },
+         { MP_QSTR_, MP_ARG_REQUIRED | MP_ARG_OBJ, { .u_obj = MP_OBJ_NULL } },
+-        { MP_QSTR_dtype, MP_ARG_KW_ONLY | MP_ARG_INT, { .u_int = NDARRAY_FLOAT } },
++        { MP_QSTR_dtype, MP_ARG_KW_ONLY | MP_ARG_OBJ, { .u_rom_obj = MP_ROM_INT(NDARRAY_FLOAT) } },
+     };
+ 
+     mp_arg_val_t args[MP_ARRAY_SIZE(allowed_args)];
+     mp_arg_parse_all(n_args, pos_args, kw_args, MP_ARRAY_SIZE(allowed_args), allowed_args, args);
+ 
+-    uint8_t dtype = args[2].u_int;
++    uint8_t dtype = ulab_dtype_of(args[2].u_obj);
+ 
+     return create_zeros_ones_full(args[0].u_obj, dtype, args[1].u_obj);
+ }
+@@ -578,7 +560,7 @@
+         { MP_QSTR_num, MP_ARG_INT, { .u_int = 50 } },
+         { MP_QSTR_endpoint, MP_ARG_KW_ONLY | MP_ARG_OBJ, { .u_rom_obj = MP_ROM_TRUE } },
+         { MP_QSTR_retstep, MP_ARG_KW_ONLY | MP_ARG_OBJ, { .u_rom_obj = MP_ROM_FALSE } },
+-        { MP_QSTR_dtype, MP_ARG_KW_ONLY | MP_ARG_INT, { .u_int = NDARRAY_FLOAT } },
++        { MP_QSTR_dtype, MP_ARG_KW_ONLY | MP_ARG_OBJ, { .u_rom_obj = MP_ROM_INT(NDARRAY_FLOAT) } },
+     };
+ 
+     mp_arg_val_t args[MP_ARRAY_SIZE(allowed_args)];
+@@ -624,7 +606,7 @@
+         start = mp_obj_get_float(args[0].u_obj);
+         stop = mp_obj_get_float(args[1].u_obj);
+ 
+-        uint8_t typecode = args[5].u_int;
++        uint8_t typecode = ulab_dtype_of(args[5].u_obj);
+ 
+         if(args[3].u_obj == mp_const_true) {
+             step = (stop - start) / (len - 1);
+@@ -701,7 +683,7 @@
+         { MP_QSTR_num, MP_ARG_INT, { .u_int = 50 } },
+         { MP_QSTR_base, MP_ARG_KW_ONLY | MP_ARG_OBJ, { .u_rom_obj = ULAB_REFERENCE_FLOAT_CONST(const_ten) } },
+         { MP_QSTR_endpoint, MP_ARG_KW_ONLY | MP_ARG_OBJ, { .u_rom_obj = MP_ROM_TRUE } },
+-        { MP_QSTR_dtype, MP_ARG_KW_ONLY | MP_ARG_INT, { .u_int = NDARRAY_FLOAT } },
++        { MP_QSTR_dtype, MP_ARG_KW_ONLY | MP_ARG_OBJ, { .u_rom_obj = MP_ROM_INT(NDARRAY_FLOAT) } },
+     };
+ 
+     mp_arg_val_t args[MP_ARRAY_SIZE(allowed_args)];
+@@ -713,7 +695,7 @@
+     size_t len = (size_t)args[2].u_int;
+     mp_float_t start, step, quotient;
+     start = mp_obj_get_float(args[0].u_obj);
+-    uint8_t dtype = args[5].u_int;
++    uint8_t dtype = ulab_dtype_of(args[5].u_obj);
+     mp_float_t base = mp_obj_get_float(args[3].u_obj);
+     if(args[4].u_obj == mp_const_true) step = (mp_obj_get_float(args[1].u_obj) - start)/(len - 1);
+     else step = (mp_obj_get_float(args[1].u_obj) - start) / len;
+@@ -899,13 +881,13 @@
+ mp_obj_t create_ones(size_t n_args, const mp_obj_t *pos_args, mp_map_t *kw_args) {
+     static const mp_arg_t allowed_args[] = {
+         { MP_QSTR_, MP_ARG_REQUIRED | MP_ARG_OBJ, { .u_obj = MP_OBJ_NULL } },
+-        { MP_QSTR_dtype, MP_ARG_KW_ONLY | MP_ARG_INT, { .u_int = NDARRAY_FLOAT } },
++        { MP_QSTR_dtype, MP_ARG_KW_ONLY | MP_ARG_OBJ, { .u_rom_obj = MP_ROM_INT(NDARRAY_FLOAT) } },
+     };
+ 
+     mp_arg_val_t args[MP_ARRAY_SIZE(allowed_args)];
+     mp_arg_parse_all(n_args, pos_args, kw_args, MP_ARRAY_SIZE(allowed_args), allowed_args, args);
+ 
+-    uint8_t dtype = args[1].u_int;
++    uint8_t dtype = ulab_dtype_of(args[1].u_obj);
+     mp_obj_t one = mp_obj_new_int(1);
+     return create_zeros_ones_full(args[0].u_obj, dtype, one);
+ }
+@@ -1157,13 +1139,13 @@
+ mp_obj_t create_zeros(size_t n_args, const mp_obj_t *pos_args, mp_map_t *kw_args) {
+     static const mp_arg_t allowed_args[] = {
+         { MP_QSTR_, MP_ARG_REQUIRED | MP_ARG_OBJ, { .u_obj = MP_OBJ_NULL } },
+-        { MP_QSTR_dtype, MP_ARG_KW_ONLY | MP_ARG_INT, { .u_int = NDARRAY_FLOAT } },
++        { MP_QSTR_dtype, MP_ARG_KW_ONLY | MP_ARG_OBJ, { .u_rom_obj = MP_ROM_INT(NDARRAY_FLOAT) } },
+     };
+ 
+     mp_arg_val_t args[MP_ARRAY_SIZE(allowed_args)];
+     mp_arg_parse_all(n_args, pos_args, kw_args, MP_ARRAY_SIZE(allowed_args), allowed_args, args);
+ 
+-    uint8_t dtype = args[1].u_int;
++    uint8_t dtype = ulab_dtype_of(args[1].u_obj);
+     return create_zeros_ones_full(args[0].u_obj, dtype, mp_const_none);
+ }
+ 
+@@ -1182,7 +1164,7 @@
+     mp_arg_val_t args[MP_ARRAY_SIZE(allowed_args)];
+     mp_arg_parse_all(n_args, pos_args, kw_args, MP_ARRAY_SIZE(allowed_args), allowed_args, args);
+ 
+-    uint8_t dtype = mp_obj_get_int(args[1].u_obj);
++    uint8_t dtype = ulab_dtype_of(args[1].u_obj);
+     size_t offset = mp_obj_get_int(args[3].u_obj);
+ 
+     mp_buffer_info_t bufinfo;
+--- a/numpy/io/io.c
++++ b/numpy/io/io.c
+@@ -258,7 +258,7 @@
+         { MP_QSTR_comments, MP_ARG_KW_ONLY | MP_ARG_OBJ, { .u_rom_obj = MP_ROM_NONE } },
+         { MP_QSTR_max_rows, MP_ARG_KW_ONLY | MP_ARG_INT, { .u_int = -1 } },
+         { MP_QSTR_usecols, MP_ARG_KW_ONLY | MP_ARG_OBJ, { .u_rom_obj = MP_ROM_NONE } },
+-        { MP_QSTR_dtype, MP_ARG_KW_ONLY | MP_ARG_INT, { .u_int = NDARRAY_FLOAT } },
++        { MP_QSTR_dtype, MP_ARG_KW_ONLY | MP_ARG_OBJ, { .u_rom_obj = MP_ROM_INT(NDARRAY_FLOAT) } },
+         { MP_QSTR_skiprows, MP_ARG_KW_ONLY | MP_ARG_INT, { .u_int = 0 } },
+     };
+ 
+@@ -322,7 +322,7 @@
+         }
+     }
+ 
+-    uint8_t dtype = args[5].u_int;
++    uint8_t dtype = ulab_dtype_of(args[5].u_obj);
+ 
+     // count the columns and rows
+     // we actually count only the rows and the items, and assume that
 --- a/numpy/transform.c
 +++ b/numpy/transform.c
 @@ -390,6 +390,12 @@
@@ -13,3 +240,78 @@
      for(size_t i=0; i < shape1; i++) { // rows of m1
          for(size_t j=0; j < shape2; j++) { // columns of m2
              mp_float_t dot = 0.0;
+--- a/numpy/vector.c
++++ b/numpy/vector.c
+@@ -759,7 +759,7 @@
+ 
+     #if ULAB_SUPPORTS_COMPLEX
+     mp_obj_t o_in = args[0].u_obj;
+-    uint8_t dtype = mp_obj_get_int(args[2].u_obj);
++    uint8_t dtype = ulab_dtype_of(args[2].u_obj);
+     if((dtype != NDARRAY_FLOAT) && (dtype != NDARRAY_COMPLEX)) {
+         mp_raise_TypeError(MP_ERROR_TEXT("dtype must be float, or complex"));
+     }
+--- a/ulab_tools.c
++++ b/ulab_tools.c
+@@ -16,6 +16,47 @@
+ #include "ndarray.h"
+ #include "ulab_tools.h"
+ 
++uint8_t ulab_dtype_of(mp_obj_t o) {
++    if(o == MP_OBJ_FROM_PTR(&mp_type_float)) {
++        return NDARRAY_FLOAT;
++    }
++    if(o == MP_OBJ_FROM_PTR(&mp_type_int)) {
++        return NDARRAY_INT16; // ulab's widest integer
++    }
++    if(o == MP_OBJ_FROM_PTR(&mp_type_bool)) {
++        return NDARRAY_BOOL;
++    }
++    #if ULAB_SUPPORTS_COMPLEX && MICROPY_PY_BUILTINS_COMPLEX
++    if(o == MP_OBJ_FROM_PTR(&mp_type_complex)) {
++        return NDARRAY_COMPLEX;
++    }
++    #endif
++    #if ULAB_HAS_DTYPE_OBJECT
++    if(mp_obj_is_type(o, &ulab_dtype_type)) {
++        return ((dtype_obj_t *)MP_OBJ_TO_PTR(o))->dtype;
++    }
++    #endif
++    if(mp_obj_is_str(o)) {
++        static const struct { const char *name; uint8_t code; } names[] = {
++            { "float", NDARRAY_FLOAT }, { "float32", NDARRAY_FLOAT }, { "float64", NDARRAY_FLOAT },
++            { "uint8", NDARRAY_UINT8 }, { "int8", NDARRAY_INT8 },
++            { "uint16", NDARRAY_UINT16 }, { "int16", NDARRAY_INT16 }, { "int", NDARRAY_INT16 },
++            { "bool", NDARRAY_BOOL },
++            #if ULAB_SUPPORTS_COMPLEX
++            { "complex", NDARRAY_COMPLEX },
++            #endif
++        };
++        const char *s = mp_obj_str_get_str(o);
++        for(size_t i = 0; i < MP_ARRAY_SIZE(names); i++) {
++            if(strcmp(s, names[i].name) == 0) {
++                return names[i].code;
++            }
++        }
++        mp_raise_TypeError(MP_ERROR_TEXT("data type not understood"));
++    }
++    return (uint8_t)mp_obj_get_int(o);
++}
++
+ // The following five functions return a float from a void type
+ // The value in question is supposed to be located at the head of the pointer
+ 
+--- a/ulab_tools.h
++++ b/ulab_tools.h
+@@ -40,6 +40,11 @@
+ 
+ uint8_t ulab_binary_get_size(uint8_t );
+ 
++/* MACJr: a dtype= argument as ulab's type code: ulab.numpy.uint8 & co,
++ * numpy's names as strings ('float32', 'uint8'), and Python's float, int,
++ * bool, complex, as numpy takes them. */
++uint8_t ulab_dtype_of(mp_obj_t );
++
+ #if ULAB_SUPPORTS_COMPLEX
+ void ulab_rescale_float_strides(int32_t *);
+ #endif

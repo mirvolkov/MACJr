@@ -168,8 +168,10 @@ int64_t esp_timer_get_time(void);
  * common punctuation; anything else is '?'), mphalport.c. */
 #define MICROPY_PY_BUILTINS_STR_UNICODE (1)
 
-/* Keep binary size reasonable. */
-#define MICROPY_ERROR_REPORTING         (MICROPY_ERROR_REPORTING_TERSE)
+/* Errors that say what is wrong ("function takes 2 positional arguments
+ * but 3 were given", "unexpected keyword argument 'x'") rather than the
+ * terse "argument num/types mismatch" for all of them. */
+#define MICROPY_ERROR_REPORTING         (MICROPY_ERROR_REPORTING_NORMAL)
 
 /* sys.platform and the banner's machine part (sys.implementation._machine). */
 #define MICROPY_PY_SYS_PLATFORM         "macjr"
