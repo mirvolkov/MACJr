@@ -26,9 +26,8 @@ static inline uint16_t to565(uint32_t rgb888)
 }
 
 /*
- * The console issues a fill_rect + blit_1bpp_mask pair per cell -- a full
- * 30x20 screen is ~1200 calls. Doing one malloc + one blocking SPI transfer
- * per call made a full refresh take well over a second. Instead, accumulate
+ * The console draws a row of text at a time. Doing one malloc + one blocking
+ * SPI transfer per call made a full refresh slow. Instead, accumulate
  * rows of pixels into a single persistent DMA buffer and only hit the SPI
  * bus when a call no longer fits the buffered window (or at end_frame).
  *
@@ -80,6 +79,7 @@ static int16_t s_dirty_x1[ROW_BUF_CAP];
 static SemaphoreHandle_t s_draw_sem;
 static portMUX_TYPE s_owner_mux = portMUX_INITIALIZER_UNLOCKED;
 static volatile TaskHandle_t s_draw_owner;
+static macjr_hal_display_t s_hal; /* .frames is counted under the draw lock */
 
 static void draw_begin(void)
 {
@@ -93,6 +93,7 @@ static void draw_begin(void)
     xSemaphoreTake(s_draw_sem, portMAX_DELAY);
     taskENTER_CRITICAL(&s_owner_mux);
     s_draw_owner = me;
+    s_hal.frames++;
     taskEXIT_CRITICAL(&s_owner_mux);
 }
 
@@ -123,6 +124,7 @@ void macjr_display_abandon(void *task)
         s_draw_owner = NULL;
         s_row_y0 = -1; /* drop the partial window; never send its stale rows */
         s_row_h = 0;
+        s_hal.frames++; /* the panel has only part of that frame */
     }
     taskEXIT_CRITICAL(&s_owner_mux);
     if (mine && s_draw_sem) {
@@ -243,23 +245,20 @@ static bool ensure_row(macjr_hal_display_t *d, int x, int y, int w, int h)
     return true;
 }
 
-/* Fill a solid rectangle. Called per cell (background) and for the cursor. */
+/* Fill a solid rectangle. */
 static void fill_band(macjr_hal_display_t *d, int x, int y, int w, int h, uint32_t rgb888)
 {
     if (!ensure_row(d, x, y, w, h)) {
         return;
     }
     uint16_t c = to565(rgb888);
-    for (int yy = y; yy < y + h; yy++) {
-        if (yy < 0 || yy >= d->height_px) {
-            continue;
-        }
-        uint16_t *line = &s_row_buf[(size_t)(yy - s_row_y0) * (size_t)d->width_px];
-        for (int xx = x; xx < x + w; xx++) {
-            if (xx < 0 || xx >= d->width_px) {
-                continue;
-            }
-            line[xx] = c;
+    int width = d->width_px;
+    int x0 = x < 0 ? 0 : x, x1 = x + w > width ? width : x + w;
+    int y0 = y < 0 ? 0 : y, y1 = y + h > d->height_px ? d->height_px : y + h;
+    for (int yy = y0; yy < y1; yy++) {
+        uint16_t *out = &s_row_buf[(size_t)(yy - s_row_y0) * (size_t)width + x0];
+        for (int n = x1 - x0; n > 0; n--) {
+            *out++ = c;
         }
     }
 }
@@ -273,20 +272,14 @@ static void blit_band(macjr_hal_display_t *d, int x, int y, int w, int h, int ro
     }
     uint16_t fg = to565(fg_rgb888);
     uint16_t bg = to565(bg_rgb888);
-    for (int row = 0; row < h; row++) {
-        int yy = y + row;
-        if (yy < 0 || yy >= d->height_px) {
-            continue;
-        }
-        const uint8_t *line = bitmap + (size_t)row * row_bytes;
-        uint16_t *out = &s_row_buf[(size_t)(yy - s_row_y0) * (size_t)d->width_px];
-        for (int col = 0; col < w; col++) {
-            int xx = x + col;
-            if (xx < 0 || xx >= d->width_px) {
-                continue;
-            }
-            uint8_t bit = (line[col >> 3] >> (7 - (col & 7))) & 1u;
-            out[xx] = bit ? fg : bg;
+    int width = d->width_px;
+    int x0 = x < 0 ? 0 : x, x1 = x + w > width ? width : x + w;
+    int y0 = y < 0 ? 0 : y, y1 = y + h > d->height_px ? d->height_px : y + h;
+    for (int yy = y0; yy < y1; yy++) {
+        const uint8_t *line = bitmap + (size_t)(yy - y) * row_bytes;
+        uint16_t *out = &s_row_buf[(size_t)(yy - s_row_y0) * (size_t)width + x0];
+        for (int col = x0 - x; col < x1 - x; col++) {
+            *out++ = (line[col >> 3] & (0x80u >> (col & 7))) ? fg : bg;
         }
     }
 }
@@ -344,6 +337,46 @@ static void hal_blit_rgb888(macjr_hal_display_t *d, int x, int y, int w, int h, 
     }
 }
 
+/* A run of 8x16 glyphs, the console's way to draw text: the window is set up
+ * once for the whole run, and pixels are written two at a time, looked up by
+ * two bits of the glyph. */
+static void hal_blit_glyphs(macjr_hal_display_t *d, int x, int y, int n, const macjr_hal_glyph_t *glyphs)
+{
+    int width = d->width_px;
+    if (n <= 0) {
+        return;
+    }
+    if ((x & 1) || x < 0 || x + n * 8 > width || y < 0 || y + 16 > d->height_px) {
+        for (int i = 0; i < n; i++) { /* cut by an edge, or pairs not word-aligned */
+            hal_blit_1bpp(d, x + i * 8, y, 8, 16, 1, glyphs[i].bitmap, glyphs[i].fg_rgb888, glyphs[i].bg_rgb888);
+        }
+        return;
+    }
+    draw_begin();
+    ensure_row(d, x, y, n * 8, 16);
+    uint32_t *top = (uint32_t *)(void *)&s_row_buf[(size_t)(y - s_row_y0) * (size_t)width + x];
+    size_t stride = (size_t)width / 2; /* in pairs of pixels */
+    uint32_t pair[4] = {0};            /* by two bits, the left pixel's the high one */
+    for (int i = 0; i < n; i++, top += 4) {
+        const macjr_hal_glyph_t *g = &glyphs[i];
+        if (i == 0 || g->fg_rgb888 != g[-1].fg_rgb888 || g->bg_rgb888 != g[-1].bg_rgb888) {
+            uint32_t fg = to565(g->fg_rgb888), bg = to565(g->bg_rgb888);
+            pair[0] = bg | bg << 16; /* the left pixel comes first in memory: the low half */
+            pair[1] = bg | fg << 16;
+            pair[2] = fg | bg << 16;
+            pair[3] = fg | fg << 16;
+        }
+        uint32_t *out = top;
+        for (int row = 0; row < 16; row++, out += stride) {
+            uint32_t bits = g->bitmap[row];
+            out[0] = pair[bits >> 6];
+            out[1] = pair[(bits >> 4) & 3];
+            out[2] = pair[(bits >> 2) & 3];
+            out[3] = pair[bits & 3];
+        }
+    }
+}
+
 /* From the panel's byte-swapped RGB565, low bits filled from the high ones
  * so that white stays 255. */
 static void hal_read_rgb888(macjr_hal_display_t *d, uint8_t *rgb)
@@ -391,15 +424,15 @@ macjr_hal_display_t *display_hal_init(void)
         ESP_LOGW(TAG, "no room for a copy of the screen: no screenshots");
     }
 
-    static macjr_hal_display_t hal;
-    hal.ctx = NULL;
-    hal.width_px = LCD_H_RES;
-    hal.height_px = LCD_V_RES;
-    hal.begin_frame = hal_begin_frame;
-    hal.end_frame = hal_end_frame;
-    hal.fill_rect = hal_fill_rect;
-    hal.blit_1bpp_mask = hal_blit_1bpp;
-    hal.blit_rgb888 = hal_blit_rgb888;
-    hal.read_rgb888 = s_shadow ? hal_read_rgb888 : NULL;
-    return &hal;
+    s_hal.ctx = NULL;
+    s_hal.width_px = LCD_H_RES;
+    s_hal.height_px = LCD_V_RES;
+    s_hal.begin_frame = hal_begin_frame;
+    s_hal.end_frame = hal_end_frame;
+    s_hal.fill_rect = hal_fill_rect;
+    s_hal.blit_1bpp_mask = hal_blit_1bpp;
+    s_hal.blit_rgb888 = hal_blit_rgb888;
+    s_hal.blit_glyphs = hal_blit_glyphs;
+    s_hal.read_rgb888 = s_shadow ? hal_read_rgb888 : NULL;
+    return &s_hal;
 }

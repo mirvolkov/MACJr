@@ -20,3 +20,7 @@ idf_component_register(
   INCLUDE_DIRS "." "tty/include"
   REQUIRES freertos esp_lcd driver
 )
+
+# Every pixel of the console goes through these two files: optimized even in the
+# default debug (-Og) build.
+set_source_files_properties("display_hal.c" "tty/src/hal_blit.c" PROPERTIES COMPILE_OPTIONS "-O2")

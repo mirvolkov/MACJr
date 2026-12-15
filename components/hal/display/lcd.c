@@ -30,6 +30,10 @@
 #define LCD_CMD_BITS       8
 #define LCD_PARAM_BITS     8
 
+// Frame rate control in normal mode: the chip's default, 0x0F, is 60 Hz
+#define ST7789_FRCTRL2  0xC6
+#define ST7789_FR_119HZ 0x00
+
 // Largest single transfer the bus must size for (also the fill-screen chunk).
 #define BUFFER_LINES 40
 
@@ -135,6 +139,13 @@ esp_err_t lcd_init(void)
     ESP_ERROR_CHECK(esp_lcd_panel_reset(panel_handle));
     vTaskDelay(pdMS_TO_TICKS(100));
     ESP_ERROR_CHECK(esp_lcd_panel_init(panel_handle));
+
+    /* Refresh the panel as fast as it goes. Our writes are not in step with
+       its refresh (no TE pin wired, and it doesn't answer reads of its scan
+       line), so a change can be shown half done for one refresh: most visible
+       on a list's selection bar. At 119 Hz that is 8 ms instead of 17. */
+    ESP_ERROR_CHECK(esp_lcd_panel_io_tx_param(io_handle, ST7789_FRCTRL2,
+                                              (uint8_t[]){ ST7789_FR_119HZ }, 1));
 
     /* This ST7789 panel needs INVON to show true colors -- without it, black
        cells render white (and vice versa). */

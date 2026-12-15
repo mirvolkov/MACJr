@@ -10,6 +10,14 @@
 
 typedef struct macjr_hal_display macjr_hal_display_t;
 
+/* One character for blit_glyphs: an 8x16 bitmap (a byte per row, MSB is the
+ * leftmost pixel) and its colors. */
+typedef struct {
+  const uint8_t *bitmap;
+  uint32_t fg_rgb888;
+  uint32_t bg_rgb888;
+} macjr_hal_glyph_t;
+
 struct macjr_hal_display {
   void *ctx;
   int width_px;
@@ -35,6 +43,16 @@ struct macjr_hal_display {
   /* Optional: copy what the panel shows into `rgb`, width_px * height_px
    * pixels of 3 bytes (R, G, B). NULL if the panel can't do it. */
   void (*read_rgb888)(macjr_hal_display_t *d, uint8_t *rgb);
+
+  /* Optional: draw n glyphs side by side, the first one's top left corner
+   * at (x, y): a run of text in one call. */
+  void (*blit_glyphs)(macjr_hal_display_t *d, int x, int y, int n, const macjr_hal_glyph_t *glyphs);
+
+  /* Goes up by one with every frame started, whoever draws it, and when a
+   * frame is dropped half-way. The console compares it to tell whether the
+   * panel still shows what it drew last. A HAL that doesn't count leaves it
+   * at 0: the console then redraws every row written to. */
+  uint32_t frames;
 };
 
 #endif
