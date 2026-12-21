@@ -9,6 +9,6 @@ Extensions:
 - extend external port with SPI
 - sdcard in 4-bit SD/MMC mode (+ 2 pins wire requested)
 - UART DB9 output + pow inject + uart_set_line_inverse -> test radar, gps 
-- CAN bus
+- CAN (needs transceiver chip)
 - NFC (needs extra hardware)
 - VGA (needs DB15 port)
