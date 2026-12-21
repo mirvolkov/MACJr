@@ -10,3 +10,6 @@
 [submodule "vendor/libsodium"]
 	path = vendor/libsodium
 	url = https://github.com/jedisct1/libsodium.git
+[submodule "vendor/esp-sdr"]
+	path = vendor/esp-sdr
+	url = https://github.com/ESPARGOS/esp-sdr.git

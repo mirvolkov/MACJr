@@ -1,0 +1,73 @@
+diff --git a/main/CMakeLists.txt b/main/CMakeLists.txt
+index bb82010..83d0b80 100644
+--- a/main/CMakeLists.txt
++++ b/main/CMakeLists.txt
+@@ -46,6 +46,11 @@ if(IDF_TARGET STREQUAL "esp32s3")
+     list(APPEND sources "common/ring_capture.c" "${target_dir}/s3_fft_rnd.S" "${target_dir}/s3_unpack.S" "${target_dir}/s3_core1.S" "${target_dir}/s3_firdot.S")
+     # SPEC-mode FFT; pinned submodule, the component manager stays disabled.
+     list(APPEND dependencies esp-dsp)
++    # MACJr esp-sdr branch: the local spectrogram display (added via
++    # EXTRA_COMPONENT_DIRS by tools/esp-sdr.sh; absent for a plain build).
++    if(EXISTS "${CMAKE_CURRENT_LIST_DIR}/../../../esp-sdr-display/spectro.c")
++        list(APPEND dependencies esp-sdr-display)
++    endif()
+     list(APPEND fragments "${target_dir}/linker.lf")
+     list(APPEND probes SAMPLE_RATE_PROBE FILTER_REGISTER_PROBE S3_RF_PROBE)
+ elseif(IDF_TARGET STREQUAL "esp32c5" OR IDF_TARGET STREQUAL "esp32c6" OR IDF_TARGET STREQUAL "esp32c61")
+diff --git a/main/common/ring_capture.h b/main/common/ring_capture.h
+index 3c070a2..e505425 100644
+--- a/main/common/ring_capture.h
++++ b/main/common/ring_capture.h
+@@ -32,7 +32,10 @@
+ #if !CONFIG_IDF_TARGET_ESP32S3
+ #define RING_SPEC_NFFT_MAX 256u
+ #else
+-#define RING_SPEC_NFFT_MAX 2048u /* SPEC FFT sizes: 256, 512, 1024, 2048 */
++/* MACJr esp-sdr branch: this build never runs SPEC mode (the local
++ * spectrogram FFTs CAPTURE-mode IQ itself), so cap the unused SPEC buffers
++ * at 256 bins to free ~40 KB of internal RAM for the LCD/SPI/FFT code. */
++#define RING_SPEC_NFFT_MAX 256u
+ 
+ #endif
+ 
+diff --git a/main/targets/esp32s3/receiver.c b/main/targets/esp32s3/receiver.c
+index 6b042aa..bf2c527 100644
+--- a/main/targets/esp32s3/receiver.c
++++ b/main/targets/esp32s3/receiver.c
+@@ -511,7 +511,6 @@ static void handle_command(char *line) {
+ }
+ 
+ void app_main(void) {
+-    esp_log_level_set("*", ESP_LOG_NONE);
+     esp_err_t e = nvs_flash_init();
+     if (e == ESP_ERR_NVS_NO_FREE_PAGES || e == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+         ESP_ERROR_CHECK(nvs_flash_erase());
+@@ -530,11 +529,25 @@ void app_main(void) {
+     ESP_ERROR_CHECK(esp_wifi_set_promiscuous(true));
+     ESP_ERROR_CHECK(esp_wifi_set_channel(1, WIFI_SECOND_CHAN_NONE));
+     prepare_rx();
+-    esp_log_level_set("*", ESP_LOG_NONE);
+     /* USB may be unplugged when the host uses the UART bridge. */
+     (void)usb_serial_jtag_wait_tx_done(pdMS_TO_TICKS(100));
+     ESP_ERROR_CHECK(usb_serial_jtag_driver_uninstall());
+-    burst_serial_init();
+     ring_capture_init();
+-    burst_serial_serve(handle_command);
++
++    /* MACJr esp-sdr branch: process locally and show a spectrogram on the
++     * LCD instead of serving IQ over USB (esp-sdr-display component). */
++    extern void spectro_init(void);
++    extern void spectro_render(const uint32_t *iq, unsigned count, unsigned center_mhz, unsigned rate_hz);
++    spectro_init();
++    ring_config_t spec_cfg = {.mode = RING_MODE_CAPTURE, .rate = 6 /* 16 Msps */, .capture_units = 1};
++    for (;;) {
++        ring_result_t spec_r;
++        ring_capture_run(&spec_cfg, &spec_r);
++        if (!spec_r.status) {
++            spectro_render(ring_capture_bank(spec_r.cap[0].bank), spec_r.cap[0].count, frequency_mhz,
++                           ring_capture_rate_hz(spec_cfg.rate));
++        }
++    }
++    (void)handle_command; /* USB command path unused in this build */
++    (void)burst_serial_init;
+ }
