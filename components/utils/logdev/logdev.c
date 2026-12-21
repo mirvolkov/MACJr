@@ -519,7 +519,9 @@ esp_err_t log_init(void) {
     return err;
   }
   devfs_add("log", false);
-  if (xTaskCreate(flush_task, "logflush", FLUSH_STACK, NULL, FLUSH_PRIO, NULL) != pdPASS) {
+  /* Stack in PSRAM: it writes only to the SD card (SPI), never to flash. */
+  if (xTaskCreateWithCaps(flush_task, "logflush", FLUSH_STACK, NULL, FLUSH_PRIO, NULL,
+                          MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
     ESP_LOGW(TAG, "no flush task: records stay in memory");
   }
   ESP_LOGI(TAG, "%s up: %u records kept, next #%lu", LOG_DEV, (unsigned)(s_next - s_first),

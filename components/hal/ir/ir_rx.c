@@ -243,7 +243,8 @@ esp_err_t ir_rx_init(void) {
   if (!s_queue) {
     return ESP_ERR_NO_MEM;
   }
-  if (xTaskCreate(ir_task, "ir_rx", 3072, NULL, 5, &s_task) != pdPASS) {
+  /* Stack in PSRAM: the edge ISR writes only to static (internal) buffers. */
+  if (xTaskCreateWithCaps(ir_task, "ir_rx", 3072, NULL, 5, &s_task, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
     vQueueDelete(s_queue);
     s_queue = NULL;
     return ESP_ERR_NO_MEM;

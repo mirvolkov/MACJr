@@ -76,7 +76,7 @@ static void kbrd_task(void *arg) {
   int fd = open(KBD_DEV_PATH, O_RDONLY);
   if (fd < 0) {
     ESP_LOGE(TAG, "open %s failed: errno %d", KBD_DEV_PATH, errno);
-    vTaskDelete(NULL);
+    vTaskDeleteWithCaps(NULL);
     return;
   }
   for (;;) {
@@ -266,7 +266,8 @@ void app_main(void) {
   if (keyboard_init() != ESP_OK) {
     ESP_LOGW(TAG, "keyboard init failed, continuing without keyboard");
   } else {
-    xTaskCreate(kbrd_task, "kbrd", 3072, NULL, 4, NULL);
+    /* stack in PSRAM: it only reads keys and queues beeps, never touches flash */
+    xTaskCreateWithCaps(kbrd_task, "kbrd", 3072, NULL, 4, NULL, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
   }
   ota_boot(); /* В/О held: back to the previous firmware */
 

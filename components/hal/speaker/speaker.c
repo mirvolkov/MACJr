@@ -142,7 +142,7 @@ static void speaker_task(void *arg) {
     }
   }
   xSemaphoreGive(s_stopped_sem);
-  vTaskDelete(NULL);
+  vTaskDeleteWithCaps(NULL);
 }
 
 /* Saved mixer settings from the db; a channel without one keeps 100 %. */
@@ -208,7 +208,10 @@ esp_err_t speaker_init(void) {
     goto fail_queue;
   }
 
-  if (xTaskCreate(speaker_task, "speaker_hal", TASK_STACK_SIZE, NULL, TASK_PRIORITY, &s_task) != pdPASS) {
+  /* Stack in PSRAM: the task only feeds I2S (the driver copies into its own
+   * DMA buffers) and never touches flash, which needs an internal stack. */
+  if (xTaskCreateWithCaps(speaker_task, "speaker_hal", TASK_STACK_SIZE, NULL, TASK_PRIORITY, &s_task,
+                          MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
     ESP_LOGE(TAG, "Failed to create speaker task");
     ret = ESP_ERR_NO_MEM;
     goto fail_queue;
