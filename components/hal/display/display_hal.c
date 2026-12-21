@@ -38,7 +38,7 @@ static inline uint16_t to565(uint32_t rgb888)
  * The panel can't be read back, so whatever goes to it is also kept in
  * s_shadow, a copy of the screen in PSRAM, for screenshots.
  */
-#define ROW_BUF_CAP 40 /* px tall, matches lcd.c's BUFFER_LINES sizing */
+#define ROW_BUF_CAP LCD_BUF_LINES /* px tall: the bus's largest transfer */
 
 static uint16_t *s_bufs[2];      /* both the same buffer if the second didn't fit */
 static uint32_t s_buf_ticket[2]; /* lcd_wait() ticket of each buffer's last transfer */

@@ -13,6 +13,11 @@ extern "C" {
 #define LCD_H_RES 320
 #define LCD_V_RES 240
 
+/* Tallest single transfer, in pixel rows: the height of display_hal's two
+ * DMA row buffers (internal SRAM, 2 x 320 x 16 x 2 = 20 KB) and the bus's
+ * max_transfer_sz. One 8x16 text row fits whole; taller draws go in bands. */
+#define LCD_BUF_LINES 16
+
 extern esp_lcd_panel_handle_t panel_handle;
 
 /* Bring up SPI3 + ST7789. Safe to call once. */

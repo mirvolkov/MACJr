@@ -34,9 +34,6 @@
 #define ST7789_FRCTRL2  0xC6
 #define ST7789_FR_119HZ 0x00
 
-// Largest single transfer the bus must size for (also the fill-screen chunk).
-#define BUFFER_LINES 40
-
 static const char *TAG = "ST7789";
 
 esp_lcd_panel_io_handle_t io_handle = NULL;
@@ -104,7 +101,7 @@ esp_err_t lcd_init(void)
         .sclk_io_num = ST7789_SCK,
         .quadwp_io_num = -1,
         .quadhd_io_num = -1,
-        .max_transfer_sz = LCD_H_RES * BUFFER_LINES * sizeof(uint16_t),
+        .max_transfer_sz = LCD_H_RES * LCD_BUF_LINES * sizeof(uint16_t),
         .flags = SPICOMMON_BUSFLAG_MASTER,
     };
     ESP_ERROR_CHECK(spi_bus_initialize(LCD_HOST, &buscfg, SPI_DMA_CH_AUTO));
