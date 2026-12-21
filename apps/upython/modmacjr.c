@@ -10,12 +10,15 @@
  *   macjr.header(title)          the header bar on the top row, as the
  *                                firmware's screens draw it; the cursor goes
  *                                to the start of row 2
+ *   macjr.mem()                  free bytes of the board's heap, shared by
+ *                                all programs: (internal SRAM, PSRAM)
  *
  * Text goes out with print() and ANSI escapes ("\x1b[H", "\x1b[2J",
  * "\x1b[r;cH", colors); UTF-8 shows in CP866 (mphalport.c).
  */
 #include <string.h>
 
+#include "esp_heap_caps.h"
 #include "macjr.h"
 #include "py/runtime.h"
 
@@ -48,12 +51,22 @@ static mp_obj_t macjr_header(mp_obj_t title_in) {
 }
 static MP_DEFINE_CONST_FUN_OBJ_1(macjr_header_obj, macjr_header);
 
+static mp_obj_t macjr_mem(void) {
+    mp_obj_t t[2] = {
+        mp_obj_new_int_from_uint(heap_caps_get_free_size(MALLOC_CAP_INTERNAL)),
+        mp_obj_new_int_from_uint(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)),
+    };
+    return mp_obj_new_tuple(2, t);
+}
+static MP_DEFINE_CONST_FUN_OBJ_0(macjr_mem_obj, macjr_mem);
+
 static const mp_rom_map_elem_t macjr_globals_table[] = {
     { MP_ROM_QSTR(MP_QSTR___name__), MP_ROM_QSTR(MP_QSTR_macjr) },
     { MP_ROM_QSTR(MP_QSTR_cols), MP_ROM_PTR(&macjr_cols_obj) },
     { MP_ROM_QSTR(MP_QSTR_rows), MP_ROM_PTR(&macjr_rows_obj) },
     { MP_ROM_QSTR(MP_QSTR_getkey), MP_ROM_PTR(&macjr_getkey_obj) },
     { MP_ROM_QSTR(MP_QSTR_header), MP_ROM_PTR(&macjr_header_obj) },
+    { MP_ROM_QSTR(MP_QSTR_mem), MP_ROM_PTR(&macjr_mem_obj) },
     /* MK-52 keys (keyboard.h) */
     { MP_ROM_QSTR(MP_QSTR_KEY_ESC), MP_ROM_INT(27) },     /* Cx */
     { MP_ROM_QSTR(MP_QSTR_KEY_ENTER), MP_ROM_INT(148) },  /* В↑ */

@@ -113,3 +113,26 @@ About **80 KB** of internal SRAM is back: ~45 KB less heap used at idle and
 - monitor and serterm stacks, by doing their flash work in a helper task
 - measuring instead of estimating: free SRAM after each init step, and stack
   high-water marks in the monitor
+
+## What a process costs
+
+`multiprocessing.Pool(5)` gave the first real measurement. Python can now
+read free memory itself: `macjr.mem()` returns `(internal, PSRAM)` free
+bytes, through a new firmware export, `heap_caps_get_free_size`.
+
+| | internal free | PSRAM free |
+|---|---|---|
+| before the Pool | 168 KB | 6.56 MB |
+| 5 workers running | 83 KB | 2.45 MB |
+| after `join()` | 168 KB | 6.56 MB |
+
+Each upython process takes about **17 KB of SRAM**: its 16 KB task stack and
+a few small mallocs. It also takes about **820 KB of PSRAM**: a 384 KB
+Python heap and its own loaded copy of the 490 KB `UPYTHON.ELF`. PSRAM has
+room to spare. SRAM decides how many interpreters can run at once, and the
+kernel kills the foreground program below 48 KB. Two more items for the
+list above:
+
+- worker stacks in PSRAM (-16 KB each), for children that never write
+  `/bin`
+- a `Pool()` default that fits the free SRAM

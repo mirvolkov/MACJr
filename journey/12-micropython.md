@@ -182,3 +182,55 @@ an empty I2C scan and a pulse timeout. The firmware grew by 18 KB and
 `upython.elf` is 237 KB. Still to come: hardware I2C and SPI, then `Timer`,
 `UART` and `Pin.irq()`.
 
+
+## pickle
+
+`pickle` is pure Python, `lib/pickle.py` (about 900 lines), embedded in
+`UPYTHON.ELF` like the rest of `lib/`. A C module would be faster, but it
+would mean far more code to keep in step with MicroPython. What it handles:
+
+- It writes CPython's own format: protocols 2-5, with 4 the default as in
+  CPython 3.8+.
+- It reads protocols 1-5, so a pickle made on a PC loads on the board, and
+  the other way round.
+- Shared and self-referencing objects keep their identity.
+- Classes go through `__reduce_ex__`, `__getstate__`/`__setstate__` and
+  `__getnewargs__`.
+- One file can hold several pickles in a row.
+
+MicroPython differs from CPython in a few places that `pickle` relies on:
+
+- `int.from_bytes` has no `signed=`, so long ints do their two's complement
+  by hand.
+- Classes have no `__module__` and no `__new__`. The module is found by
+  searching `__main__` and `sys.modules`, and objects are made with
+  `object.__new__(cls)`.
+- Floats are single precision, so a PC's float comes back rounded.
+
+Loading builds only classes and a whitelist of builtins, never a function.
+A file of untrusted pickles can't call `os.remove`.
+
+`pickle_test.py` makes 142 checks: round trips for every protocol, shared
+objects, your own classes, a file of three pickles, and blobs written by
+CPython 3. It passes under CPython, under MicroPython on the Mac and on the
+board.
+
+## Pool on 8 pipes
+
+The first `Pool(5)` failed with `OSError: 23` (ENFILE). Two bugs added up:
+
+- A Pool never closed its queues: two queues, four pipes, out of the
+  board's eight. Now `join()` after `close()` or `terminate()` (which `with`
+  does) closes them, queues and locks have a real `close()`, and a half-made
+  Pool or Queue closes what it already opened.
+- Every worker got all eight descriptors of both queues. Five workers plus
+  the parent's eight made exactly the board-wide limit of 48 pipe ends.
+  Raising the limit wouldn't help, since every end also takes one of the 64
+  VFS slots that files and sockets share. A worker now gets only the ends
+  it uses: the task queue's read end and its lock, and the result queue's
+  write end. That's four instead of eight.
+
+Four `Pool(5)` rounds in a row now print `[1, 4, 9]` and give all their
+memory back. A function typed into the REPL still can't go to a worker,
+since a child process can only import it from a file, as with CPython's
+spawn start method.

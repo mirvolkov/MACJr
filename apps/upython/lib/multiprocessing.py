@@ -267,6 +267,13 @@ class Semaphore:
     def release(self):
         os.write(self._w, b"x")
 
+    def close(self):
+        """Give its pipe back (the board has 8 in all)."""
+        for fd in (self._r, self._w):
+            if fd >= 0:
+                os.close(fd)
+        self._r = self._w = -1
+
     def __enter__(self):
         self.acquire()
         return self
@@ -298,7 +305,12 @@ class Queue:
             self._r, self._w, self._rlock = _state
         else:
             self._r, self._w = os.pipe()
-            self._rlock = Lock()
+            try:
+                self._rlock = Lock()
+            except BaseException:
+                os.close(self._r)
+                os.close(self._w)
+                raise
         self._conn = Connection(self._r, self._w)
 
     def put(self, obj, block=True, timeout=None):
@@ -325,7 +337,10 @@ class Queue:
         return not self._conn.poll(0)
 
     def close(self):
+        """Give its pipes back: the queue's and its lock's."""
         self._conn.close()
+        if self._rlock:
+            self._rlock.close()
 
     def join_thread(self):
         pass
@@ -336,6 +351,23 @@ class Queue:
     def _mp_reduce(self, give):
         return {"__mp__": "queue", "r": _dup(self._r, give), "w": _dup(self._w, give),
                 "lock": self._rlock._mp_reduce(give)}
+
+    def _end(self, read):
+        """What a child that only reads (get) or only writes (put) needs:
+        the pipe ends are few on the board (48 in all, every process's
+        together), so a Pool worker takes 4 instead of 8."""
+        return _QueueEnd(self, read)
+
+
+class _QueueEnd:
+    def __init__(self, q, read):
+        self._q, self._read = q, read
+
+    def _mp_reduce(self, give):
+        q = self._q
+        if self._read:  # get(): the read end and the turn-taking lock
+            return {"__mp__": "queue", "r": _dup(q._r, give), "w": -1, "lock": q._rlock._mp_reduce(give)}
+        return {"__mp__": "queue", "r": -1, "w": _dup(q._w, give), "lock": None}
 
 
 SimpleQueue = Queue
@@ -595,14 +627,18 @@ class Pool:
 
     def __init__(self, processes=None, initializer=None, initargs=()):
         n = processes or cpu_count()
-        self._tasks = Queue()
-        self._results = Queue()
         init = [_ref(initializer), list(initargs)] if initializer else None
+        self._tasks = Queue()
+        try:
+            self._results = Queue()
+        except BaseException:
+            self._tasks.close()
+            raise
         self._workers = []
         self._closed = False
         try:
             for _ in range(n):
-                p = Process(target=_worker, args=(self._tasks, self._results, init))
+                p = Process(target=_worker, args=(self._tasks._end(True), self._results._end(False), init))
                 p.start()
                 self._workers.append(p)
         except BaseException:
@@ -678,6 +714,9 @@ class Pool:
     def join(self):
         for p in self._workers:
             p.join()
+        if self._closed:  # the workers are gone: give the 4 pipes back
+            self._tasks.close()
+            self._results.close()
 
     def __enter__(self):
         return self

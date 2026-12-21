@@ -190,6 +190,7 @@ const struct esp_elfsym g_exec_exports[] = {
   EXEC_EXPORT_AS(vTaskDelay, exec_vTaskDelay),
   ESP_ELFSYM_EXPORT(esp_flash_get_size),
   ESP_ELFSYM_EXPORT(esp_get_free_heap_size),
+  ESP_ELFSYM_EXPORT(heap_caps_get_free_size), /* free internal SRAM / PSRAM (upython macjr.mem()) */
 
   /* POSIX files (VFS) */
   EXEC_EXPORT_AS(open, exec_open),
