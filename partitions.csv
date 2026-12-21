@@ -12,8 +12,8 @@ ota_0,     app,  ota_0,    0x20000,   4M
 ota_1,     app,  ota_1,    0x420000,  4M
 coredump,  data, coredump, 0x820000,  64K
 # The programs (ELFs): a FAT file system with wear levelling, mounted as
-# /bin (components/exec/appfs.c), written over Wi-Fi (main/netupd.c) or
-# the USB cable (apps/tools/flashapps.py).
+# /bin (components/exec/appfs.c), written over the USB cable
+# (apps/tools/flashapps.py).
 apps,      data, fat,      0x830000,  6M
 # The SDR firmware (the esp-sdr branch), written once over USB:
 #   parttool.py -p <port> write_partition --partition-name sdr --input build/MACJr.bin

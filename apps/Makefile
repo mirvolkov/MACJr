@@ -9,7 +9,6 @@
 #
 #   make                          build all programs
 #   make install CARD=/Volumes/X  copy the cc headers and examples to X/SRC
-#   make deploy HOST=<address>    send firmware + programs over Wi-Fi
 #   make flash-apps PORT=<port>   write all programs over the USB cable
 #   make clean
 #
@@ -85,6 +84,106 @@ all: $(ELFS)
 $(OUT)/obj/upython/micropython_embed/%.o: upython/micropython_embed/%.c
 	@mkdir -p $(dir $@)
 	$(CC) $(EMBED_CFLAGS) -c $< -o $@
+
+# ---- homekit: an Apple HomeKit accessory (esp-homekit-sdk) ----
+#
+# HOMEKIT.ELF carries the whole HomeKit stack, none of it is firmware:
+# the SDK (vendor/esp-homekit-sdk), libsodium (vendor/libsodium: ed25519,
+# x25519, chacha20-poly1305), JSON and QR code (vendor/hapdeps) and
+# ESP-IDF's HTTP server, compiled from $(IDF_PATH) as it is. The firmware
+# gives the generic calls (sockets, FreeRTOS, NVS, bignum, hashes).
+# homekit/port holds what Kconfig and the IDF component would give
+# (hap_port.h, included first everywhere); homekit/*.c replace the SDK's
+# mDNS (an own responder), Wi-Fi (MacJr's net HAL) and keystore (NVS on
+# a task with an internal stack) parts; the rest of the heap and the task
+# stacks are PSRAM (homekit/memory.c, homekit/port.c).
+# errno is per task in picolibc and a program can't reach it as a
+# variable: -D__PICOLIBC_ERRNO_FUNCTION makes errno a call to the loader's
+# __errno(), the task's own errno, the one lwIP sets.
+HK_SDK    := ../vendor/esp-homekit-sdk/components/homekit
+HK_SODIUM := ../vendor/libsodium/src/libsodium
+HK_DEPS   := ../vendor/hapdeps
+HK_HTTPD  := $(IDF_PATH)/components/esp_http_server
+HK_HTTPP  := $(IDF_PATH)/components/http_parser
+
+HK_FLAGS := -include homekit/port/hap_port.h -D__PICOLIBC_ERRNO_FUNCTION=__errno -DSODIUM_STATIC \
+  -I homekit/port -I $(HK_SODIUM)/include -I $(HK_SODIUM)/include/sodium \
+  -I $(HK_SDK)/esp_hap_core/include -I $(HK_SDK)/esp_hap_core/src/priv_includes \
+  -I $(HK_SDK)/esp_hap_platform/include -I $(HK_SDK)/esp_hap_apple_profiles/include \
+  -I $(HK_SDK)/mu_srp -I $(HK_SDK)/hkdf-sha/include \
+  -I $(HK_DEPS)/json_parser -I $(HK_DEPS)/json_generator -I $(HK_DEPS)/jsmn -I $(HK_DEPS)/qrcode \
+  -I $(HK_HTTPD)/include -I $(HK_HTTPD)/src -I $(HK_HTTPD)/src/port/esp32 -I $(HK_HTTPD)/src/util \
+  -I $(HK_HTTPP)
+
+# The SDK without its mDNS and Wi-Fi files (homekit/mdns.c, homekit/wifi.c)
+# and without MFi (the authentication chip, Wi-Fi setup from the Home app)
+HK_SDK_SRCS := $(filter-out %/esp_hap_mdns.c %/esp_hap_wifi.c %/esp_hap_bct.c, $(wildcard $(HK_SDK)/esp_hap_core/src/*.c)) \
+  $(filter-out %/esp_mfi_i2c.c %/hap_platform_keystore.c, $(wildcard $(HK_SDK)/esp_hap_platform/src/*.c)) \
+  $(wildcard $(HK_SDK)/esp_hap_apple_profiles/src/*.c) \
+  $(HK_SDK)/mu_srp/mu_srp.c \
+  $(addprefix $(HK_SDK)/hkdf-sha/upstream/,hkdf.c hmac.c sha1.c sha224-256.c sha384-512.c usha.c)
+HK_SODIUM_SRCS := $(addprefix $(HK_SODIUM)/, \
+  crypto_aead/chacha20poly1305/aead_chacha20poly1305.c \
+  crypto_core/ed25519/ref10/ed25519_ref10.c \
+  crypto_hash/sha512/hash_sha512.c crypto_hash/sha512/cp/hash_sha512_cp.c \
+  crypto_onetimeauth/poly1305/onetimeauth_poly1305.c crypto_onetimeauth/poly1305/donna/poly1305_donna.c \
+  crypto_scalarmult/curve25519/scalarmult_curve25519.c crypto_scalarmult/curve25519/ref10/x25519_ref10.c \
+  crypto_sign/ed25519/sign_ed25519.c crypto_sign/ed25519/ref10/keypair.c \
+  crypto_sign/ed25519/ref10/open.c crypto_sign/ed25519/ref10/sign.c \
+  crypto_stream/chacha20/stream_chacha20.c crypto_stream/chacha20/ref/chacha20_ref.c \
+  crypto_verify/verify.c randombytes/randombytes.c \
+  sodium/runtime.c sodium/utils.c)
+HK_DEPS_SRCS  := $(HK_DEPS)/json_parser/json_parser.c $(HK_DEPS)/json_generator/json_generator.c \
+  $(HK_DEPS)/qrcode/qrcodegen.c
+HK_HTTPD_SRCS := $(addprefix $(HK_HTTPD)/src/,httpd_main.c httpd_parse.c httpd_sess.c httpd_txrx.c httpd_uri.c \
+  util/ctrl_sock.c)
+HK_HTTPP_SRCS := $(HK_HTTPP)/http_parser.c
+HK_BN      := $(IDF_PATH)/components/mbedtls/mbedtls/tf-psa-crypto/drivers/builtin/src
+HK_BN_SRCS := $(addprefix $(HK_BN)/,bignum.c bignum_core.c constant_time.c)
+
+HK_OBJS := $(patsubst $(HK_SDK)/%.c,$(OUT)/obj/homekit/sdk/%.o,$(HK_SDK_SRCS)) \
+  $(patsubst $(HK_SODIUM)/%.c,$(OUT)/obj/homekit/sodium/%.o,$(HK_SODIUM_SRCS)) \
+  $(patsubst $(HK_DEPS)/%.c,$(OUT)/obj/homekit/deps/%.o,$(HK_DEPS_SRCS)) \
+  $(patsubst $(HK_HTTPD)/%.c,$(OUT)/obj/homekit/httpd/%.o,$(HK_HTTPD_SRCS)) \
+  $(patsubst $(HK_HTTPP)/%.c,$(OUT)/obj/homekit/httpp/%.o,$(HK_HTTPP_SRCS)) \
+  $(patsubst $(HK_BN)/%.c,$(OUT)/obj/homekit/bn/%.o,$(HK_BN_SRCS))
+
+$(OUT)/HOMEKIT.ELF: $(HK_OBJS)
+$(OUT)/obj/homekit/%.o: CFLAGS += $(HK_FLAGS)
+$(HK_OBJS): homekit/port/hap_port.h Makefile # flags and port settings: rebuild all
+$(OUT)/obj/homekit/sodium/randombytes/randombytes.o: CFLAGS += -DRANDOMBYTES_DEFAULT_IMPLEMENTATION
+# the SDK's messages go to the system log, not over the screen (homekit.c)
+$(OUT)/obj/homekit/sdk/%.o: CFLAGS += -Dprintf=hk_printf
+# their heap is PSRAM (homekit/memory.c)
+HK_MEM := -Dmalloc=hk_malloc -Dcalloc=hk_calloc -Drealloc=hk_realloc
+$(foreach d,sdk sodium deps httpd httpp,$(eval $(OUT)/obj/homekit/$(d)/%.o: CFLAGS += $(HK_MEM)))
+# the SDK's tasks with stacks in PSRAM, its flash work on a task of ours
+# (homekit/port.c, homekit/keystore.c)
+$(OUT)/obj/homekit/sdk/esp_hap_core/src/esp_hap_main.o: CFLAGS += -DxTaskCreatePinnedToCore=hk_task_create -DvTaskDelete=hk_task_delete
+$(OUT)/obj/homekit/sdk/esp_hap_platform/src/hap_platform_httpd.o: CFLAGS += -Dhttpd_start=hk_httpd_start
+# SRP on HomeKit's own bignum, in PSRAM (homekit/port/hk_bn_config.h)
+$(OUT)/obj/homekit/sdk/mu_srp/mu_srp.o: CFLAGS += -Desp_mpi_mul_mpi_mod=hk_mpi_mul_mod
+$(OUT)/obj/homekit/bn/%.o: CFLAGS += '-DTF_PSA_CRYPTO_USER_CONFIG_FILE="hk_bn_config.h"' -Dmbedtls_calloc=hk_calloc -Dmbedtls_free=free
+
+# Other people's code: their style, so no warnings
+$(OUT)/obj/homekit/sdk/%.o: $(HK_SDK)/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -w -c $< -o $@
+$(OUT)/obj/homekit/sodium/%.o: $(HK_SODIUM)/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -w -c $< -o $@
+$(OUT)/obj/homekit/deps/%.o: $(HK_DEPS)/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -w -c $< -o $@
+$(OUT)/obj/homekit/httpd/%.o: $(HK_HTTPD)/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -w -c $< -o $@
+$(OUT)/obj/homekit/httpp/%.o: $(HK_HTTPP)/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -w -c $< -o $@
+$(OUT)/obj/homekit/bn/%.o: $(HK_BN)/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -w -c $< -o $@
 
 # Compile and link are separate steps: the firmware flags carry the
 # picolibc specs, which must not reach the shared-object link.
@@ -202,14 +301,6 @@ $(OUT)/UPYTHON.ELF: $(UPHY_OBJS) $(EMBED_OBJS) $(LIBGCC) $(EXPORTS)
 	@python3 tools/checkelf.py $(CROSS)readelf $@ $(EXPORTS) || { rm -f $@; exit 1; }
 	@echo "$@: $$(wc -c < $@) bytes"
 
-# Over Wi-Fi (the board on Wi-Fi: F + БП): the firmware if it changed
-# (../build/MACJr.bin; the board restarts into it), then the programs that
-# changed, onto the board's flash. tools/deploy.py --help for the rest.
-#   make deploy HOST=192.168.1.50 [TOKEN=...]
-deploy: all
-	@test -n "$(HOST)" || { echo "usage: make deploy HOST=<board address> [TOKEN=...]"; exit 1; }
-	python3 tools/deploy.py $(HOST) $(ELFS) $(KEEP_ELFS) $(if $(TOKEN),--token $(TOKEN))
-
 # Over the USB cable: an image of the whole apps flash partition with every
 # program, written with esptool (replaces what the partition held). Needs
 # the ESP-IDF Python (esptool); ESPPY points to it.
@@ -238,7 +329,7 @@ clean:
 	rm -rf $(OUT)
 	rm -rf upython/build-embed
 
-.PHONY: all install install-demo deploy flash-apps clean
+.PHONY: all install install-demo flash-apps clean
 
 # keep the objects for incremental rebuilds
 .SECONDARY:

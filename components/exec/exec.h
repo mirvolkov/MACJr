@@ -15,8 +15,7 @@ extern "C" {
 #endif
 
 /* Programs live on flash: the "apps" partition, mounted as /bin
- * (appfs.c), written over Wi-Fi (main/netupd.c) or the USB cable
- * (apps/tools/flashapps.py). /bin/tetris.elf is a program: names are
+ * (appfs.c), written over the USB cable (apps/tools/flashapps.py). /bin/tetris.elf is a program: names are
  * lower case, as on Unix (FAT matches them in any case). */
 #define EXEC_BIN_DIR "/bin"
 

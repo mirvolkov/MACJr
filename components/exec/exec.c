@@ -136,6 +136,7 @@ _Static_assert(SYS_KEY_ENTER == KEY_MK_ENTER && SYS_KEY_ESC == KEY_ESC,
 #define KERNEL_PRIORITY 2  /* the kernel task, on CPU0 */
 #define MAX_GIVE_FDS  16   /* descriptors sys_spawn_ex() hands over */
 #define MAX_ATEXIT    8    /* atexit() handlers of a process */
+#define MAX_THREADS   8    /* tasks a process may start (xTaskCreate...) */
 #define MAX_TERMS     (1 + EXEC_MAX_REMOTE) /* the board's and the remote ones */
 #define TERM_BOARD    0
 
@@ -167,6 +168,11 @@ typedef struct {
   int fds[MAX_FDS];    /* its open descriptors, -1 = free */
   void (*atexit_fns[MAX_ATEXIT])(void); /* atexit(): run at its end, however it ends */
   int n_atexit;
+  /* The tasks it started (exec_xTaskCreatePinnedToCore()), NULL = free.
+   * Their code is the program's: one still there when it ends is
+   * deleted before the program is unloaded (finish()). */
+  TaskHandle_t threads[MAX_THREADS];
+  bool thread_caps[MAX_THREADS]; /* made with ...WithCaps(): deleted so */
   jmp_buf exit_jmp;
   int status;          /* exit code */
   volatile bool kill;  /* end at the next blocking call */
@@ -209,6 +215,27 @@ static proc_t *current(void) {
   for (int i = 0; i < EXEC_MAX_PROCS; i++) {
     if (s_procs[i].state == P_RUN && s_procs[i].task == self) {
       return &s_procs[i];
+    }
+  }
+  return NULL;
+}
+
+/* The process the calling task belongs to: its own task or one it
+ * started. NULL in the kernel and in the firmware's tasks. */
+static proc_t *owner(void) {
+  TaskHandle_t self = xTaskGetCurrentTaskHandle();
+  for (int i = 0; i < EXEC_MAX_PROCS; i++) {
+    proc_t *p = &s_procs[i];
+    if (p->state != P_RUN) {
+      continue;
+    }
+    if (p->task == self) {
+      return p;
+    }
+    for (int t = 0; t < MAX_THREADS; t++) {
+      if (p->threads[t] == self) {
+        return p;
+      }
     }
   }
   return NULL;
@@ -321,10 +348,11 @@ static void fds_close_all(proc_t *p) {
 }
 
 /* A safe point: end the process if it is being killed. Its own task only;
- * nothing in the kernel. */
+ * nothing in the kernel. Not once it is ending: its atexit() handlers may
+ * wait (for the tasks it started to stop) without being cut short. */
 static void kill_check(void) {
   proc_t *p = current();
-  if (p && p->kill) {
+  if (p && p->kill && !p->ending) {
     sys_exit(EXEC_KILLED);
   }
 }
@@ -526,6 +554,100 @@ int exec_atexit(void (*fn)(void)) {
   }
   p->atexit_fns[p->n_atexit++] = fn;
   return 0;
+}
+
+/* ---- tasks a program starts ------------------------------------------ */
+
+/* xTaskCreatePinnedToCore() and ...WithCaps() for a program: the same,
+ * noting the task as one of the calling process's (or of the process
+ * whose task calls, for a task started by such a task). Under the table
+ * lock, so a task that ends at once finds itself noted. pdFAIL when the
+ * process has MAX_THREADS already. */
+static BaseType_t thread_create(TaskFunction_t fn, const char *name, uint32_t stack, void *arg, UBaseType_t prio,
+                                TaskHandle_t *out, BaseType_t core, bool caps, UBaseType_t mem_caps) {
+  lock();
+  proc_t *p = owner();
+  int slot = -1;
+  for (int t = 0; p && t < MAX_THREADS; t++) {
+    if (!p->threads[t]) {
+      slot = t;
+      break;
+    }
+  }
+  if (p && slot < 0) {
+    unlock();
+    ESP_LOGW(TAG, "%s (pid %d): more than %d tasks", p->name, p->pid, MAX_THREADS);
+    return pdFAIL;
+  }
+  TaskHandle_t h = NULL;
+  BaseType_t ok = caps ? xTaskCreatePinnedToCoreWithCaps(fn, name, stack, arg, prio, &h, core, mem_caps)
+                       : xTaskCreatePinnedToCore(fn, name, stack, arg, prio, &h, core);
+  if (ok == pdPASS && p) {
+    p->threads[slot] = h;
+    p->thread_caps[slot] = caps;
+  }
+  unlock();
+  if (out) {
+    *out = h;
+  }
+  return ok;
+}
+
+BaseType_t exec_xTaskCreatePinnedToCore(TaskFunction_t fn, const char *name, uint32_t stack, void *arg,
+                                        UBaseType_t prio, TaskHandle_t *out, BaseType_t core) {
+  return thread_create(fn, name, stack, arg, prio, out, core, false, 0);
+}
+
+BaseType_t exec_xTaskCreatePinnedToCoreWithCaps(TaskFunction_t fn, const char *name, uint32_t stack, void *arg,
+                                                UBaseType_t prio, TaskHandle_t *out, BaseType_t core,
+                                                UBaseType_t mem_caps) {
+  return thread_create(fn, name, stack, arg, prio, out, core, true, mem_caps);
+}
+
+/* Take `task` off its process's list. */
+static void thread_forget(TaskHandle_t task) {
+  lock();
+  for (int i = 0; i < EXEC_MAX_PROCS; i++) {
+    for (int t = 0; t < MAX_THREADS; t++) {
+      if (s_procs[i].threads[t] == task) {
+        s_procs[i].threads[t] = NULL;
+      }
+    }
+  }
+  unlock();
+}
+
+void exec_vTaskDelete(TaskHandle_t task) {
+  thread_forget(task ? task : xTaskGetCurrentTaskHandle());
+  vTaskDelete(task);
+}
+
+void exec_vTaskDeleteWithCaps(TaskHandle_t task) {
+  thread_forget(task ? task : xTaskGetCurrentTaskHandle());
+  vTaskDeleteWithCaps(task);
+}
+
+/* The tasks `p` started that are still there: deleted, before its code
+ * goes. A program stops its tasks itself (in an atexit() handler); this is
+ * for one that didn't, or was killed: a task deleted in the middle of a
+ * call may leave a lock of that call taken. */
+static void threads_end(proc_t *p) {
+  for (int t = 0; t < MAX_THREADS; t++) {
+    lock();
+    TaskHandle_t h = p->threads[t];
+    bool caps = p->thread_caps[t];
+    p->threads[t] = NULL;
+    unlock();
+    if (!h) {
+      continue;
+    }
+    ESP_LOGW(TAG, "%s (pid %d): deleting its task %s", p->name, p->pid, pcTaskGetName(h));
+    if (caps) {
+      vTaskDeleteWithCaps(h);
+    } else {
+      vTaskDelete(h);
+    }
+  }
 }
 
 /* The process's atexit() handlers, the last registered first. Each is
@@ -996,6 +1118,7 @@ static void end_children(proc_t *p) {
  * The last process to end gives back the system's things too. */
 static void finish(proc_t *p) {
   run_atexit(p); /* while its code is still loaded */
+  threads_end(p); /* the tasks it left: they run its code too */
   fds_close_all(p);
   if (p->std >= 0) {
     close(p->std);

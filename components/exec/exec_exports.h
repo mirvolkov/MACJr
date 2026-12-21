@@ -9,6 +9,7 @@
 
 #include "esp_elf.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "sdcard.h"
 
 /* Firmware functions programs may call (exports.c). The loader looks
@@ -27,6 +28,17 @@ ssize_t exec_read(int fd, void *buf, size_t len);
 ssize_t exec_write(int fd, const void *buf, size_t len);
 int exec_select(int nfds, fd_set *readfds, fd_set *writefds, fd_set *exceptfds, struct timeval *timeout);
 void exec_vTaskDelay(TickType_t ticks);
+
+/* Tasks a program starts: the same calls, noting the task as the
+ * process's; one still there when the process ends is deleted before
+ * the program is unloaded (its code goes with it). */
+BaseType_t exec_xTaskCreatePinnedToCore(TaskFunction_t fn, const char *name, uint32_t stack, void *arg,
+                                        UBaseType_t prio, TaskHandle_t *out, BaseType_t core);
+BaseType_t exec_xTaskCreatePinnedToCoreWithCaps(TaskFunction_t fn, const char *name, uint32_t stack, void *arg,
+                                                UBaseType_t prio, TaskHandle_t *out, BaseType_t core,
+                                                UBaseType_t mem_caps);
+void exec_vTaskDelete(TaskHandle_t task);
+void exec_vTaskDeleteWithCaps(TaskHandle_t task);
 int exec_usleep(useconds_t us);
 unsigned exec_sleep(unsigned s);
 void exec_exit(int status) __attribute__((noreturn));

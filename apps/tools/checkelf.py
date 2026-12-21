@@ -34,8 +34,12 @@ def exported(paths):
     for p in paths:
         with open(p) as f:
             text = f.read()
-            names |= set(re.findall(r"ESP_ELFSYM_EXPORT\((\w+)\)", text))
-            names |= set(re.findall(r"EXEC_EXPORT_AS\((\w+),", text))
+        # The loader's ESP-IDF table (sockets) is compiled only with
+        # CONFIG_ELF_LOADER_ESPIDF_SYMBOLS, which the firmware leaves off:
+        # its names aren't exported (exports.c has the ones programs use).
+        text = re.sub(r"g_esp_espidf_elfsyms\[\]\s*=\s*\{.*?ESP_ELFSYM_END", "", text, flags=re.S)
+        names |= set(re.findall(r"ESP_ELFSYM_EXPORT\((\w+)\)", text))
+        names |= set(re.findall(r"EXEC_EXPORT_AS\((\w+),", text))
     return names
 
 

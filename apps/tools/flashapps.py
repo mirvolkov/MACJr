@@ -10,8 +10,7 @@ offset. Offset and size come from ../../partitions.csv. The image is ESP-IDF's
 (components/fatfs/wl_fatfsgen.py), so IDF_PATH must point to ESP-IDF.
 
 It replaces the partition: whatever was written on the board itself
-(programs pasted in the navigator, uploads over Wi-Fi not in --bin) is
-gone. To change a few programs and keep the rest, use deploy.py (Wi-Fi).
+(programs pasted in the navigator, not in --bin) is gone.
 """
 import argparse
 import csv

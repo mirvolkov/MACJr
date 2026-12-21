@@ -3,7 +3,7 @@
  * event loop: the handler records the outcome in an event group, which
  * net_wifi_connect() waits on. Wi-Fi doesn't reconnect on its own: a
  * dropped connection stays dropped until the next net_wifi_connect().
- * The first connection also starts SNTP, which sets the system clock.
+ * The clock is set only when asked (net_ntp_sync(), the NTPDATE program).
  */
 #include "net.h"
 
@@ -42,7 +42,6 @@ static bool s_connected;    /* associated, with or without an address */
 static uint8_t s_reason;    /* of the last disconnect */
 static char s_ssid[NET_SSID_MAX + 1];
 static char s_ip[16];
-static bool s_sntp;         /* SNTP started */
 static esp_netif_t *s_netif;/* the default STA netif, kept for teardown */
 
 /* passive capture (net_sniff_*): a PSRAM queue of fixed-size slots, each
@@ -221,20 +220,37 @@ static esp_err_t reason_err(uint8_t reason) {
   }
 }
 
-/* Keep the system clock set over NTP from the first connection on. SNTP
- * stays running across reconnects and syncs again every hour. Under s_lock. */
-static void start_sntp(void) {
-  if (s_sntp) {
-    return;
+/* One SNTP exchange: the client runs only for this call, so nothing
+ * touches the clock behind a program's back. Under s_lock, which also
+ * keeps a disconnect from tearing the netif down meanwhile. */
+esp_err_t net_ntp_sync(const char *server, uint32_t timeout_ms) {
+  if (!server || !*server) {
+    server = NET_NTP_SERVER;
   }
-  esp_sntp_config_t cfg = ESP_NETIF_SNTP_DEFAULT_CONFIG(NET_NTP_SERVER);
-  esp_err_t err = esp_netif_sntp_init(&cfg);
+  if (!net_wifi_status(NULL, NULL)) {
+    return ESP_ERR_INVALID_STATE; /* checked first: enter() would start Wi-Fi */
+  }
+  esp_err_t err = enter();
+  if (err != ESP_OK) {
+    return err;
+  }
+  if (!(xEventGroupGetBits(s_events) & BIT_GOT_IP)) { /* dropped meanwhile */
+    leave();
+    return ESP_ERR_INVALID_STATE;
+  }
+  esp_sntp_config_t cfg = ESP_NETIF_SNTP_DEFAULT_CONFIG(server);
+  err = esp_netif_sntp_init(&cfg);
   if (err == ESP_OK) {
-    s_sntp = true;
-    ESP_LOGI(TAG, "SNTP started (%s)", NET_NTP_SERVER);
-  } else {
-    ESP_LOGW(TAG, "SNTP start failed: %s", esp_err_to_name(err));
+    err = esp_netif_sntp_sync_wait(pdMS_TO_TICKS(timeout_ms));
+    esp_netif_sntp_deinit();
   }
+  if (err == ESP_OK) {
+    ESP_LOGI(TAG, "clock set from %s", server);
+  } else {
+    ESP_LOGW(TAG, "NTP %s: %s", server, esp_err_to_name(err));
+  }
+  leave();
+  return err;
 }
 
 esp_err_t net_wifi_connect(const char *ssid, const char *pass, uint32_t timeout_ms) {
@@ -263,7 +279,6 @@ esp_err_t net_wifi_connect(const char *ssid, const char *pass, uint32_t timeout_
     if (bits & BIT_GOT_IP) {
       snprintf(s_ssid, sizeof(s_ssid), "%s", ssid);
       ESP_LOGI(TAG, "connected to %s, %s", s_ssid, s_ip);
-      start_sntp();
     } else if (bits & BIT_DOWN) {
       err = reason_err(s_reason);
       ESP_LOGW(TAG, "connecting to %s failed: reason %u", ssid, s_reason);
@@ -294,10 +309,6 @@ void net_wifi_down(void) {
   }
   xSemaphoreTake(s_lock, portMAX_DELAY);
   if (s_up) {
-    if (s_sntp) {
-      esp_netif_sntp_deinit();
-      s_sntp = false;
-    }
     esp_wifi_disconnect();
     esp_wifi_stop();
     esp_event_handler_unregister(WIFI_EVENT, ESP_EVENT_ANY_ID, on_event);

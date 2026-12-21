@@ -4,3 +4,9 @@
 [submodule "vendor/ulab"]
 	path = vendor/ulab
 	url = https://github.com/v923z/micropython-ulab.git
+[submodule "vendor/esp-homekit-sdk"]
+	path = vendor/esp-homekit-sdk
+	url = https://github.com/espressif/esp-homekit-sdk.git
+[submodule "vendor/libsodium"]
+	path = vendor/libsodium
+	url = https://github.com/jedisct1/libsodium.git

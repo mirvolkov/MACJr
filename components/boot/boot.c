@@ -33,7 +33,7 @@
  * delete, copy or paste there. Cx goes back to the card.
  *
  * After DEV comes BIN, white too: the programs, on flash (EXEC_BIN_DIR, /bin:
- * the apps partition, written over Wi-Fi or the USB cable). Inside, the
+ * the apps partition, written over the USB cable). Inside, the
  * header shows "/BIN"; it works like a directory of the card (run,
  * delete, copy, paste: a program pasted there from the card is on flash
  * from then on). Cx goes back to the card's root. An old BIN directory in

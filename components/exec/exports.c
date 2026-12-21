@@ -74,6 +74,20 @@ extern const unsigned char macjr_font_builtin_8x16[256][16];
 #include "tty/list.h"
 #include "tty/window.h"
 #include "usbdev.h"
+/* programs with a network stack of their own (HOMEKIT.ELF) */
+#include <assert.h>
+#include <strings.h>
+#include "esp_mac.h"
+#include "esp_random.h"
+#include "freertos/queue.h"
+#include "freertos/timers.h"
+#include "lwip/inet.h"
+#include "lwip/ip4_addr.h"
+#include "lwip/sockets.h"
+#include "mbedtls/base64.h"
+#include "nvs.h"
+#include "nvs_flash.h"
+#include "psa/crypto.h"
 
 const struct esp_elfsym g_exec_exports[] = {
   /* MacJr API (sdk/include/macjr.h) */
@@ -148,6 +162,8 @@ const struct esp_elfsym g_exec_exports[] = {
   ESP_ELFSYM_EXPORT(net_wifi_connect),
   ESP_ELFSYM_EXPORT(net_wifi_disconnect),
   ESP_ELFSYM_EXPORT(net_wifi_status),
+  ESP_ELFSYM_EXPORT(net_ntp_sync),
+  ESP_ELFSYM_EXPORT(net_wifi_mac),
   ESP_ELFSYM_EXPORT(net_sniff_start),
   ESP_ELFSYM_EXPORT(net_sniff_set_channel),
   ESP_ELFSYM_EXPORT(net_sniff_read),
@@ -368,6 +384,77 @@ const struct esp_elfsym g_exec_exports[] = {
   ESP_ELFSYM_EXPORT(adc_oneshot_read),
   EXEC_EXPORT_AS(adc_cali_create_scheme_curve_fitting, exec_adc_cali_create_scheme_curve_fitting),
   ESP_ELFSYM_EXPORT(adc_cali_raw_to_voltage),
+
+  /* For programs that bring a network service of their own (HOMEKIT.ELF:
+   * the HomeKit SDK, libsodium and ESP-IDF's HTTP server, compiled into the
+   * program). Sockets come from the loader's table (lwip_socket, ...);
+   * close() and select() are the ones above. Tasks a program starts are
+   * its own (exec_xTaskCreatePinnedToCore()): deleted if still there
+   * when it ends. */
+  EXEC_EXPORT_AS(xTaskCreatePinnedToCore, exec_xTaskCreatePinnedToCore),
+  EXEC_EXPORT_AS(xTaskCreatePinnedToCoreWithCaps, exec_xTaskCreatePinnedToCoreWithCaps),
+  EXEC_EXPORT_AS(vTaskDelete, exec_vTaskDelete),
+  EXEC_EXPORT_AS(vTaskDeleteWithCaps, exec_vTaskDeleteWithCaps),
+  ESP_ELFSYM_EXPORT(xTaskGetCurrentTaskHandle),
+  ESP_ELFSYM_EXPORT(xTaskGetTickCount),
+  ESP_ELFSYM_EXPORT(xPortInIsrContext),
+  ESP_ELFSYM_EXPORT(xQueueGenericCreate),
+  ESP_ELFSYM_EXPORT(xQueueCreateMutex),
+  ESP_ELFSYM_EXPORT(xQueueSemaphoreTake),
+  ESP_ELFSYM_EXPORT(xQueueGenericSend),
+  ESP_ELFSYM_EXPORT(xQueueGenericSendFromISR),
+  ESP_ELFSYM_EXPORT(xQueueReceive),
+  ESP_ELFSYM_EXPORT(vQueueDelete),
+  ESP_ELFSYM_EXPORT(xTimerCreate),
+  ESP_ELFSYM_EXPORT(xTimerGenericCommand),
+  ESP_ELFSYM_EXPORT(pvTimerGetTimerID),
+  ESP_ELFSYM_EXPORT(esp_random),
+  ESP_ELFSYM_EXPORT(esp_fill_random),
+  ESP_ELFSYM_EXPORT(esp_read_mac),
+  ESP_ELFSYM_EXPORT(esp_rom_printf),
+  ESP_ELFSYM_EXPORT(_esp_error_check_failed),
+  ESP_ELFSYM_EXPORT(abort),
+  ESP_ELFSYM_EXPORT(__assert_func),
+  ESP_ELFSYM_EXPORT(memchr),
+  ESP_ELFSYM_EXPORT(strncasecmp),
+  ESP_ELFSYM_EXPORT(strsep),
+  ESP_ELFSYM_EXPORT(strtoll),
+  /* lwIP sockets: the loader's own table of these (its ESP-IDF symbols)
+   * is off (CONFIG_ELF_LOADER_ESPIDF_SYMBOLS) */
+  ESP_ELFSYM_EXPORT(lwip_socket),
+  ESP_ELFSYM_EXPORT(lwip_bind),
+  ESP_ELFSYM_EXPORT(lwip_listen),
+  ESP_ELFSYM_EXPORT(lwip_accept),
+  ESP_ELFSYM_EXPORT(lwip_connect),
+  ESP_ELFSYM_EXPORT(lwip_recv),
+  ESP_ELFSYM_EXPORT(lwip_recvfrom),
+  ESP_ELFSYM_EXPORT(lwip_send),
+  ESP_ELFSYM_EXPORT(lwip_sendto),
+  ESP_ELFSYM_EXPORT(lwip_setsockopt),
+  ESP_ELFSYM_EXPORT(lwip_getsockopt),
+  ESP_ELFSYM_EXPORT(lwip_shutdown),
+  ESP_ELFSYM_EXPORT(lwip_getpeername),
+  ESP_ELFSYM_EXPORT(lwip_getsockname),
+  ESP_ELFSYM_EXPORT(ipaddr_addr),
+  ESP_ELFSYM_EXPORT(ip4addr_aton),
+  ESP_ELFSYM_EXPORT(ip4addr_ntoa),
+  /* NVS: the "nvs" partition (where HomeKit keeps its pairings) */
+  ESP_ELFSYM_EXPORT(nvs_flash_init_partition),
+  ESP_ELFSYM_EXPORT(nvs_flash_erase_partition),
+  ESP_ELFSYM_EXPORT(nvs_open_from_partition),
+  ESP_ELFSYM_EXPORT(nvs_get_blob),
+  ESP_ELFSYM_EXPORT(nvs_set_blob),
+  ESP_ELFSYM_EXPORT(nvs_erase_key),
+  ESP_ELFSYM_EXPORT(nvs_erase_all),
+  ESP_ELFSYM_EXPORT(nvs_commit),
+  ESP_ELFSYM_EXPORT(nvs_close),
+  /* mbedTLS: base64, PSA hashes */
+  ESP_ELFSYM_EXPORT(mbedtls_base64_encode),
+  ESP_ELFSYM_EXPORT(mbedtls_base64_decode),
+  ESP_ELFSYM_EXPORT(psa_hash_setup),
+  ESP_ELFSYM_EXPORT(psa_hash_update),
+  ESP_ELFSYM_EXPORT(psa_hash_finish),
+  ESP_ELFSYM_EXPORT(psa_hash_abort),
 
   ESP_ELFSYM_END,
 };

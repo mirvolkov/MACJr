@@ -2,8 +2,8 @@
  * Firmware entry point: brings up the board HALs (SD card, keyboard, IR
  * receiver, ST7789 display), sets the time zone, and (when the user presses
  * F+БП) keeps the Wi-Fi network saved by the WIFI program joined in the
- * background, with the clock then set over NTP -- the radio and its buffers
- * stay off until asked for. It starts the system monitor (keys F+K), then loops over the
+ * background (the clock is set by the NTPDATE program) -- the radio and
+ * its buffers stay off until asked for. It starts the system monitor (keys F+K), then loops over the
  * file navigator (components/boot) and the program picked there: an ELF
  * file from /bin (flash) or the SD card, loaded and run by components/exec, a .py script, run
  * by /bin/UPYTHON.ELF, or a .c source, compiled by /bin/CC.ELF (apps/: MK-52
@@ -17,9 +17,9 @@
  * Firmware updates (main/ota.c): a build/MACJr.bin copied to the card as
  * UPDATE/MACJR.BIN is installed at boot into the other app slot; the new
  * firmware runs on trial until it is up, and В/О held at power-up boots
- * the previous one. While Wi-Fi is on, main/netupd.c takes a firmware and
- * the programs over the network (apps/tools/deploy.py); the programs live
- * on flash, in the apps partition mounted as /bin (components/exec/appfs.c).
+ * the previous one. The programs live on flash, in the apps partition
+ * mounted as /bin (components/exec/appfs.c), written over the USB cable
+ * (apps/tools/flashapps.py).
  *
  * Remote sessions (components/sshd): while Wi-Fi is up, an SSH server on
  * port 22 gives a client the shell (/bin/sh.elf, apps/sh) on a tty of the
@@ -56,7 +56,6 @@
 #include "ir_tx.h"
 #include "net.h"
 #include "ota.h"
-#include "netupd.h"
 #include "sshd.h"
 #include "serterm.h"
 
@@ -133,17 +132,8 @@ static void wifi_task(void *arg) {
       if (net_wifi_status(NULL, ip)) {
         sshd_start(SHELL); /* sessions run the shell (a no-op once listening) */
       }
-      if (net_wifi_status(NULL, ip) && netupd_start() == ESP_OK) {
-        ota_confirm(); /* a firmware updated over Wi-Fi: it can be updated again */
-        static char said[16];
-        if (strcmp(said, ip) != 0) { /* once per address */
-          snprintf(said, sizeof(said), "%s", ip);
-          ESP_LOGI(TAG, "updates: http://%s:%d/info", ip, NETUPD_PORT);
-        }
-      }
     } else {
       sshd_stop();
-      netupd_stop();
       net_wifi_down(); /* a no-op when already down */
     }
     vTaskDelay(pdMS_TO_TICKS(WIFI_POLL_MS));
@@ -313,11 +303,7 @@ void app_main(void) {
   monitor_set_wifi_cb(wifi_toggle); /* F+БП toggles Wi-Fi, with a notice */
   monitor_set_procs_cb(monitor_procs); /* the process tree on its page */
   monitor_set_firmware_cb(ota_firmwares, ota_boot_firmware); /* F+/-/: MacJr or SDR */
-  if (netupd_rejoin()) {
-    wifi_toggle(); /* restarted by a network update: back on Wi-Fi, confirm there */
-  } else {
-    ota_confirm(); /* up and able to update itself again: keep this firmware */
-  }
+  ota_confirm(); /* up and able to update itself again: keep this firmware */
 
   if (serterm_start(SHELL) != ESP_OK) { /* a shell over the USB cable too */
     ESP_LOGW(TAG, "serterm_start failed, no shell on the USB port");

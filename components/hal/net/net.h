@@ -19,9 +19,9 @@ extern "C" {
  * stays on, connected or not, until power off. Calls are thread-safe and
  * block; the Wi-Fi tasks run on CPU0.
  *
- * The first successful connection also starts SNTP (NET_NTP_SERVER), which
- * sets the system clock and keeps it in sync; time() is meaningful once
- * it has synced. The time zone is the TZ environment variable.
+ * Connecting doesn't set the clock: net_ntp_sync() does, once, when a
+ * program asks (the NTPDATE program); time() is meaningful after that.
+ * The time zone is the TZ environment variable.
  *
  * Credentials are not stored here: Wi-Fi keeps its configuration in RAM
  * only, and saving a network is up to the caller (the WIFI program keeps
@@ -65,6 +65,12 @@ void net_wifi_down(void);
 void net_wifi_mac(uint8_t mac[6]);
 
 bool net_wifi_status(char *ssid, char *ip);
+
+/* Set the system clock from the NTP server `server` (NULL or "":
+ * NET_NTP_SERVER), waiting up to `timeout_ms` for its answer. Needs a
+ * connection. ESP_OK once set; ESP_ERR_INVALID_STATE when not connected,
+ * ESP_ERR_TIMEOUT when no answer came, or another error. */
+esp_err_t net_ntp_sync(const char *server, uint32_t timeout_ms);
 
 /*
  * Passive 802.11 monitor (for the pentest program). The radio listens on

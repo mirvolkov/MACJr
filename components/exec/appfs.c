@@ -1,9 +1,8 @@
 /*
  * The programs' own flash partition ("apps" in partitions.csv): a FAT file
  * system with wear levelling, mounted as EXEC_BIN_DIR (/bin), the
- * programs in its root. The network updater (main/netupd.c) and
- * apps/tools/flashapps.py (an image of the whole partition, over USB)
- * write it.
+ * programs in its root. apps/tools/flashapps.py (an image of the whole
+ * partition, over USB) writes it.
  */
 #include "esp_log.h"
 #include "esp_vfs_fat.h"

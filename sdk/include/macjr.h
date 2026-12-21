@@ -41,7 +41,7 @@
  * them). Other stdio calls (fprintf(stderr, ...), fputs(), fwrite()) go
  * to the serial console. Not available: thread-local data, errno
  * included (picolibc keeps it per task, and the loader can't relocate
- * that).
+ * that; but see Tasks below for a way to errno).
  */
 #ifndef MACJR_H
 #define MACJR_H
@@ -132,7 +132,20 @@ void sys_exit(int status) __attribute__((noreturn));
  * program ends: a program that may be killed frees it in a handler. A
  * handler of a process killed in the middle of a computation runs in the
  * kernel's task, after the process's task is gone: it must only give
- * back (free(), close()), never wait or print. At most 8. */
+ * back (free(), close()), never wait or print. Otherwise a handler runs
+ * in the process's task and its waits aren't kill points any more: it may
+ * wait for its tasks to stop (below). At most 8. */
+
+/* Tasks. A program may start FreeRTOS tasks of its own (xTaskCreate(),
+ * xTaskCreatePinnedToCore(), ...WithCaps(), up to 8): they belong to its
+ * process, and so do the tasks they start. They run the program's code,
+ * so a program stops them before it ends (in an atexit() handler); one
+ * still there then is deleted before the program is unloaded, wherever it
+ * stands. Their stacks are in internal SRAM unless asked otherwise (a
+ * task that writes flash, NVS included, needs one there). Their blocking
+ * calls aren't kill points: F+Cx ends the process's own task. errno, which
+ * picolibc keeps per task, is reached through __errno(): compile with
+ * -D__PICOLIBC_ERRNO_FUNCTION=__errno (apps/Makefile does for HOMEKIT). */
 
 /* Processes. A program runs as a process; it may start others, up to 8
  * processes in all (the board's and the SSH sessions'). PIDs: the firmware's (the kernel, PID 0) children are
