@@ -270,6 +270,8 @@ $(OUT)/obj/upython/machine_pin.o $(OUT)/obj/upython/modnumpy.o $(OUT)/obj/upytho
 
 # extmod/modmachine.c includes upython/modmachine_port.c
 $(OUT)/obj/upython/micropython_embed/extmod/modmachine.o: upython/modmachine_port.c
+# extmod/machine_uart.c includes upython/machine_uart_port.c (UART0-2)
+$(OUT)/obj/upython/micropython_embed/extmod/machine_uart.o: upython/machine_uart_port.c
 
 # The VM with the assembly fast path: package flags, like the py/vm.c it replaces
 $(OUT)/obj/upython/vm.o: upython/vm.c $(EMBED_SENTINEL)

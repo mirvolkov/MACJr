@@ -29,7 +29,7 @@ CFLAGS   += $(FW_FLAGS) -Iidf6 -I../../sdk/include
 # micropython_embed/extmod after it is generated.
 EMBED_EXTMOD := modtime modjson modrandom modmachine machine_pwm machine_adc machine_adc_block machine_i2c \
                 machine_spi machine_signal machine_pulse machine_mem \
-                machine_pinbase virtpin
+                machine_pinbase virtpin machine_uart
 
 SRC_QSTR += $(addprefix extmod/,$(addsuffix .c,$(EMBED_EXTMOD)))
 
@@ -45,8 +45,10 @@ SRC_QSTR    += $(ESP32_PORT)/adc.c machine_pin.c
 DRIVERS_BUS := spi.h softspi.c
 SRC_QSTR    += drivers/bus/softspi.c
 
-# The port's own modules: open() and os (modfile.c), macjr (modmacjr.c)
-SRC_QSTR    += modfile.c modmacjr.c
+# The port's own modules: open() and os (modfile.c), macjr (modmacjr.c),
+# and machine.UART's code (machine_uart_port.c: extmod/machine_uart.c
+# includes it, but the scan files its strings under its own name)
+SRC_QSTR    += modfile.c modmacjr.c machine_uart_port.c
 
 # The pin table, by the esp32 port's generator: all 55 GPIOs, of which
 # machine_pin.h's MICROPY_HW_ENABLE_GPIOn (flash, PSRAM and USB pins off)
@@ -86,6 +88,7 @@ embed-extmod: micropython-embed-package $(PINS_SRC)
 	$(Q)$(CP) $(addprefix $(TOP)/$(ESP32_PORT)/,$(ESP32_FILES)) $(PINS_SRC) $(PACKAGE_DIR)/$(ESP32_PORT)
 	$(Q)$(CP) $(PINS_HDR) $(PACKAGE_DIR)/genhdr
 	$(Q)$(CP) $(TOP)/shared/runtime/pyexec.h $(PACKAGE_DIR)/shared/runtime # modmachine.c includes it
+	$(Q)$(CP) $(TOP)/shared/runtime/mpirq.h $(PACKAGE_DIR)/shared/runtime # and machine_uart.c this (no irq() here)
 	$(ECHO) "- drivers/bus: $(DRIVERS_BUS)"
 	$(Q)$(MKDIR) -p $(PACKAGE_DIR)/drivers/bus
 	$(Q)$(CP) $(addprefix $(TOP)/drivers/bus/,$(DRIVERS_BUS)) $(PACKAGE_DIR)/drivers/bus

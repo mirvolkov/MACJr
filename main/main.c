@@ -8,7 +8,7 @@
  * file from /bin (flash) or the SD card, loaded and run by components/exec, a .py script, run
  * by /bin/UPYTHON.ELF, or a .c source, compiled by /bin/CC.ELF (apps/: MK-52
  * calculator, USB drive, image viewer, IR receiver and sender, Si5351
- * generator, Wi-Fi, mixer, C compiler, games). A program can also be built into
+ * generator, DB9 port, Wi-Fi, mixer, C compiler, games). A program can also be built into
  * the firmware while it is developed: pass it to boot_select() as a
  * boot_builtin_t. The navigator comes back as soon as a program ends; F and
  * Cx together kill a program, which is how to leave those that never
@@ -54,6 +54,7 @@
 #include "pipedev.h"
 #include "ir_rx.h"
 #include "ir_tx.h"
+#include "uart_db9.h"
 #include "net.h"
 #include "ota.h"
 #include "sshd.h"
@@ -276,6 +277,9 @@ void app_main(void) {
   }
   if (ir_tx_init() != ESP_OK) {
     ESP_LOGW(TAG, "ir_tx_init failed, continuing without IR transmitter");
+  }
+  if (uart_db9_init() != ESP_OK) { /* after the db: the saved inversion and RTS */
+    ESP_LOGW(TAG, "uart_db9_init failed, continuing without the DB9 port");
   }
 
   macjr_hal_display_t *display = display_hal_init();

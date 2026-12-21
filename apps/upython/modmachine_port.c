@@ -3,7 +3,8 @@
  * included by extmod/modmachine.c), as ports/esp32/modmachine.c is on the
  * esp32 port, reduced to what this board has so far: Pin, and idle().
  * PWM, ADC, SoftI2C, SoftSPI, Signal and time_pulse_us come from
- * extmod/modmachine.c itself.
+ * extmod/modmachine.c itself, and UART too, on upython/machine_uart_port.c
+ * (UART0-2; UART1 is the DB9 port).
  */
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"

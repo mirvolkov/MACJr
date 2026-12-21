@@ -120,6 +120,12 @@
 #define MICROPY_PY_MACHINE_PULSE        (1)
 #define MICROPY_PY_MACHINE_MEMX         (1)
 #define MICROPY_PY_MACHINE_PIN_BASE     (1)
+/* machine.UART: UART0-2 (UART1 is the DB9 port; components/hal/uart), by
+ * the port's own code on the firmware's calls (upython/machine_uart_port.c) */
+#define MICROPY_PY_MACHINE_UART         (1)
+#define MICROPY_PY_MACHINE_UART_INCLUDEFILE "machine_uart_port.c"
+/* read() with nothing there within the timeout gives None, not OSError 11 */
+#define MICROPY_STREAMS_NON_BLOCK       (1)
 /* machine_pin.h's pin table leaves out GPIO 19/20 when the board uses USB
  * (an esp32-port board setting): this one does, for the console and USB. */
 #define CONFIG_USB_CDC_ENABLED          (1)

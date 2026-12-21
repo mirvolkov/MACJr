@@ -60,6 +60,7 @@ extern long long __lshrdi3(long long, int);
 #include "ir_rx.h"
 #include "keyboard.h"
 #include "ir_tx.h"
+#include "uart_db9.h"
 #include "macjr.h"
 #include "mic.h"
 #include "monitor.h"
@@ -158,6 +159,30 @@ const struct esp_elfsym g_exec_exports[] = {
   ESP_ELFSYM_EXPORT(ir_proto_name),
   ESP_ELFSYM_EXPORT(ir_tx_send),
   ESP_ELFSYM_EXPORT(ir_tx_send_raw),
+  /* the UARTs and the DB9 port (components/hal/uart; upython's machine.UART,
+   * DB9_CONTROL); a port a program opens is given back when it ends */
+  EXEC_EXPORT_AS(uart_port_open, exec_uart_port_open),
+  ESP_ELFSYM_EXPORT(uart_port_close), /* deinit(): given back now */
+  ESP_ELFSYM_EXPORT(uart_port_is_open),
+  ESP_ELFSYM_EXPORT(uart_port_set_pins),
+  ESP_ELFSYM_EXPORT(uart_port_get_pins),
+  ESP_ELFSYM_EXPORT(uart_port_set_format),
+  ESP_ELFSYM_EXPORT(uart_port_get_format),
+  ESP_ELFSYM_EXPORT(uart_port_set_inverse),
+  ESP_ELFSYM_EXPORT(uart_port_inverse),
+  ESP_ELFSYM_EXPORT(uart_port_set_flow),
+  ESP_ELFSYM_EXPORT(uart_port_flow),
+  ESP_ELFSYM_EXPORT(uart_port_set_rts),
+  ESP_ELFSYM_EXPORT(uart_port_rts),
+  ESP_ELFSYM_EXPORT(uart_port_cts),
+  ESP_ELFSYM_EXPORT(uart_port_level),
+  ESP_ELFSYM_EXPORT(uart_port_available),
+  ESP_ELFSYM_EXPORT(uart_port_read),
+  ESP_ELFSYM_EXPORT(uart_port_flush_input),
+  ESP_ELFSYM_EXPORT(uart_port_write),
+  ESP_ELFSYM_EXPORT(uart_port_tx_done),
+  ESP_ELFSYM_EXPORT(uart_db9_init), /* up since boot: says whether it is */
+  ESP_ELFSYM_EXPORT(uart_db9_save),
   ESP_ELFSYM_EXPORT(net_wifi_scan),
   ESP_ELFSYM_EXPORT(net_wifi_connect),
   ESP_ELFSYM_EXPORT(net_wifi_disconnect),

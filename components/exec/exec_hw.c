@@ -1,11 +1,12 @@
 /*
  * Hardware a program takes and must give back (exec_exports.h): ADC units,
- * their calibration, LEDC (PWM) channels. A program gets these calls
+ * their calibration, LEDC (PWM) channels, UARTs. A program gets these calls
  * through wrappers that note what it took; exec_hw_release() frees what is
  * left when the last process ends, however it ends (killed too, when its own
  * cleanup never runs). Otherwise an ADC unit stays claimed by a handle in
  * an unloaded program, and the next adc_oneshot_new_unit() fails; a PWM
- * output keeps running.
+ * output keeps running; a UART keeps the pins and settings a script left
+ * (the log's UART0 moved off its pins, say).
  *
  * Shared by all processes; exec_hw_release() once none is left (exec.c).
  */
@@ -17,6 +18,7 @@
 #include "esp_adc/adc_cali_scheme.h"
 #include "esp_adc/adc_oneshot.h"
 #include "esp_log.h"
+#include "uart_port.h"
 
 static const char *TAG = "exec";
 
@@ -26,6 +28,7 @@ static const char *TAG = "exec";
 static adc_oneshot_unit_handle_t s_adc[MAX_ADC_UNITS];
 static adc_cali_handle_t s_cali[MAX_CALI];
 static uint32_t s_ledc[LEDC_SPEED_MODE_MAX]; /* bit c: channel c configured */
+static unsigned s_uart; /* bit p: UART p opened */
 
 esp_err_t exec_adc_oneshot_new_unit(const adc_oneshot_unit_init_cfg_t *cfg, adc_oneshot_unit_handle_t *ret) {
   esp_err_t err = adc_oneshot_new_unit(cfg, ret);
@@ -72,7 +75,21 @@ esp_err_t exec_ledc_channel_config(const ledc_channel_config_t *cfg) {
   return err;
 }
 
+esp_err_t exec_uart_port_open(int port) {
+  esp_err_t err = uart_port_open(port);
+  if (err == ESP_OK) {
+    s_uart |= 1u << port;
+  }
+  return err;
+}
+
 void exec_hw_release(void) {
+  for (int port = 0; s_uart != 0 && port < UART_PORTS; port++) {
+    if (s_uart & (1u << port)) {
+      uart_port_close(port);
+      s_uart &= ~(1u << port);
+    }
+  }
   for (int mode = 0; mode < LEDC_SPEED_MODE_MAX; mode++) {
     for (int ch = 0; s_ledc[mode] != 0 && ch < 32; ch++) {
       if (s_ledc[mode] & (1u << ch)) {

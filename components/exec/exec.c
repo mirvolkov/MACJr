@@ -1043,7 +1043,7 @@ static uintptr_t resolve(const char *name) {
  * process has ended. USB goes before the SD card: the card comes back
  * only once the host can't reach it. */
 static void system_release(void) {
-  exec_hw_release(); /* ADC units, PWM channels */
+  exec_hw_release(); /* ADC units, PWM channels, UARTs */
   monitor_set_enabled(true);
   usbdev_stop();
   mic_uac_stop();
