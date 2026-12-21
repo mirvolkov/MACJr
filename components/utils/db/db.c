@@ -14,6 +14,7 @@
  * A successful change is announced to the listeners (db_listen.c) after the
  * call has synced and let go of the mutex.
  */
+#include "esp_attr.h"
 #include "db_priv.h"
 
 #include <stdbool.h>
@@ -38,7 +39,7 @@ _Static_assert(DB_KEY_MAX < FDB_KV_NAME_MAX, "keys must fit FlashDB's name buffe
 static const char *TAG = "db";
 
 static SemaphoreHandle_t s_lock;
-static struct fdb_kvdb s_kvdb;
+static EXT_RAM_BSS_ATTR struct fdb_kvdb s_kvdb; /* PSRAM */
 static bool s_ready;
 
 static bool valid_key(const char *key) {

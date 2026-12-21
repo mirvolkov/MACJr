@@ -18,6 +18,7 @@
  *
  * Every line fits a 40-column screen; the page takes the tty's size.
  */
+#include "esp_attr.h"
 #include "monitor.h"
 
 #include <errno.h>
@@ -98,7 +99,7 @@ static void out(const char *s) {
 #define MON_VIEW_ROW 2
 #define MON_VIEW_H   (macjr_tty_rows(s_mon) - 2) /* the edges */
 #define MON_MAX_LINES 32
-static char s_lines[MON_MAX_LINES][128];
+static EXT_RAM_BSS_ATTR char s_lines[MON_MAX_LINES][128]; /* PSRAM */
 static int s_nlines;
 static macjr_tty_list_t s_list;
 

@@ -76,6 +76,7 @@
  * entry started from it (nav.file) when a program starts; after a reboot
  * the navigator opens there again, on that entry.
  */
+#include "esp_attr.h"
 #include "boot.h"
 
 #include <dirent.h>
@@ -190,7 +191,8 @@ typedef struct {
   int builtin; /* index in s_builtins for KIND_BUILTIN */
 } entry_t;
 
-static entry_t s_ents[MAX_ENTRIES];
+/* In PSRAM (EXT_RAM_BSS_ATTR), like the paths below: only task code uses them. */
+static EXT_RAM_BSS_ATTR entry_t s_ents[MAX_ENTRIES];
 static int s_count;
 static bool s_scan_ok;
 static char s_cwd[PATH_LEN];
@@ -721,9 +723,9 @@ static bool open_selected(char *path, size_t path_len, const boot_builtin_t **bu
 
 typedef enum { OP_EXEC, OP_DEL, OP_COPY, OP_PASTE } op_t;
 
-static char s_clip[PATH_LEN + 260];    /* full path of the copied entry; "" = nothing copied */
-static char s_pa[PATH_LEN + 260];      /* working paths of a copy or a delete, */
-static char s_pb[PATH_LEN + 260];      /* grown and cut back as it goes down */
+static EXT_RAM_BSS_ATTR char s_clip[PATH_LEN + 260];    /* full path of the copied entry; "" = nothing copied */
+static EXT_RAM_BSS_ATTR char s_pa[PATH_LEN + 260];      /* working paths of a copy or a delete, */
+static EXT_RAM_BSS_ATTR char s_pb[PATH_LEN + 260];      /* grown and cut back as it goes down */
 
 /* 0-9 for a digit key (MK-52 or a USB keyboard's ASCII), else -1. */
 static int digit_of(int key) {
@@ -1202,7 +1204,7 @@ typedef struct {
   char *label[PARAMS_LINES]; /* what the list shows for it */
 } params_t;
 
-static char s_params[MACJR_PARAMS_MAX + 1];
+static EXT_RAM_BSS_ATTR char s_params[MACJR_PARAMS_MAX + 1];
 
 /* Split a MACJR_PARAMS text into its lines, each into the arguments and
  * the label after the tab (in place). Blank lines are left out. */

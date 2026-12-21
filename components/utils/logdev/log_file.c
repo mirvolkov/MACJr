@@ -15,6 +15,7 @@
  * A file that doesn't end with a newline (a line cut short) gets one
  * before anything is appended, so the cut line can't swallow the next.
  */
+#include "esp_attr.h"
 #include "logdev_priv.h"
 
 #include <dirent.h>
@@ -233,7 +234,7 @@ static void read_tail(const char *path, const char *app, size_t bytes, line_fn_t
 
 /* Call `fn(path, program)` for each .LOG and .OLD file in LOG_DIR. */
 static void each_file(void (*fn)(const char *path, const char *app, void *ctx), void *ctx) {
-  static char names[2 * LOG_MAX_FILES][LOG_NAME_MAX + 4];
+  static EXT_RAM_BSS_ATTR char names[2 * LOG_MAX_FILES][LOG_NAME_MAX + 4]; /* PSRAM */
   DIR *dir = opendir(LOG_DIR);
   if (!dir) {
     return;

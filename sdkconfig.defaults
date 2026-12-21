@@ -16,6 +16,8 @@ CONFIG_SPIRAM=y
 CONFIG_SPIRAM_MODE_OCT=y
 CONFIG_SPIRAM_SPEED_80M=y
 # CONFIG_SPIRAM_MEMTEST is not set
+# EXT_RAM_BSS_ATTR: big task-only arrays (navigator, monitor, exec) in PSRAM
+CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y
 
 # USB OTG as UAC 2.0 device: 2-channel mic only (no speaker), 16 kHz/16-bit.
 # Must match MIC_CHANNELS / MIC_SAMPLE_RATE in components/hal/mic/mic.h.

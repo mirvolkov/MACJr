@@ -65,6 +65,7 @@
  * opens it again for the child (sys_dup()) and hands that descriptor
  * over, and the child is told its number.
  */
+#include "esp_attr.h"
 #include "exec.h"
 #include "exec_exports.h"
 #include "exec_priv.h"
@@ -193,7 +194,7 @@ typedef struct {
   int owner;        /* PID that read them last: a new one drops the rest */
 } term_t;
 
-static proc_t s_procs[EXEC_MAX_PROCS];
+static EXT_RAM_BSS_ATTR proc_t s_procs[EXEC_MAX_PROCS]; /* PSRAM: task code only */
 static term_t s_terms[MAX_TERMS] = {[TERM_BOARD] = {.used = true, .kbd = -1, .owner = -1}};
 static SemaphoreHandle_t s_lock; /* the table's states, PIDs, tasks; the terminals */
 static uint32_t s_seq;
