@@ -14,16 +14,21 @@ int exec_tty_key(bool block);
 macjr_tty_t *exec_tty(void);
 
 /* A blocking driver call (pipedev.c) waits in slices this long and calls
- * exec_kill_point() in between. */
-#define EXEC_KILL_POLL_MS 50
+ * exec_sig_point() in between. */
+#define EXEC_SIG_POLL_MS 50
+
+/* Signals: bits of a process's pending set, raised by the kernel (or
+ * another process) and delivered to the process in its own task at its
+ * next safe point. Kill: end it (exit code EXEC_KILLED). */
+#define EXEC_SIG_KILL (1u << 0)
 
 /* exec_kill_pending(): exec.h */
 #include "exec.h"
 
-/* End the calling process here if it is being killed (sys_exit() with
- * EXEC_KILLED: nothing after it runs). Holding no lock, no turn. Does
- * nothing in the kernel. */
-void exec_kill_point(void);
+/* A safe point: deliver the signals pending for the calling process. A
+ * kill ends it here (sys_exit() with EXEC_KILLED: nothing after it runs).
+ * Call it holding no lock, no turn. Does nothing in the kernel. */
+void exec_sig_point(void);
 
 /* Free the hardware the program left taken (exec_hw.c). */
 void exec_hw_release(void);

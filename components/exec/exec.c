@@ -33,10 +33,16 @@
  * (USB, the SD card, PWM and ADC, the monitor key) is given back when the
  * last process ends.
  *
- * Killing: exec_kill() marks the process and all its descendants, and
- * returns once they are gone. Each ends at its next blocking call --
+ * Signals: the kernel raises a signal for a process by setting its bit
+ * in the process's pending set (sig_raise()); the process's own task
+ * delivers it at its next safe point (sig_check()), where it holds no
+ * lock. So far the only one is EXEC_SIG_KILL.
+ *
+ * Killing: exec_kill() raises EXEC_SIG_KILL for the process and all its
+ * descendants, and returns once they are gone. Each ends at its next
+ * blocking call --
  * read(), select(), the delays, sys_getkey(), wait() -- which wait in
- * slices of KILL_POLL_MS and check in between, and cleans up like any
+ * slices of SIG_POLL_MS and check in between, and cleans up like any
  * other ending. One that hasn't ended KILL_GRACE_MS later and isn't
  * blocked in a firmware call is computing in a loop: the kernel task
  * deletes its task where it stands and cleans up for it (children first)
@@ -107,7 +113,7 @@ static const char *TAG = "exec";
 _Static_assert(SYS_KEY_ENTER == KEY_MK_ENTER && SYS_KEY_ESC == KEY_ESC,
                "macjr.h key codes out of sync with keyboard.h");
 
-#define KILL_POLL_MS  EXEC_KILL_POLL_MS /* slice of a blocking call between kill checks */
+#define SIG_POLL_MS  EXEC_SIG_POLL_MS /* slice of a blocking call between safe points */
 #define KILL_GRACE_MS 1000 /* before a process that doesn't wait is deleted */
 
 /* Proactive stack guard: a task stack overflow is caught only by the canary
@@ -119,7 +125,7 @@ _Static_assert(SYS_KEY_ENTER == KEY_MK_ENTER && SYS_KEY_ESC == KEY_ESC,
  * ticks), not every tick. It catches gradual growth (recursion, big locals),
  * not a single frame that leaps past the margin between two checks. */
 #define STACK_GUARD_BYTES 512
-#define STACK_GUARD_TICKS 20 /* ~1 s at KILL_POLL_MS = 50 ms */
+#define STACK_GUARD_TICKS 20 /* ~1 s at SIG_POLL_MS = 50 ms */
 
 /* Heap-headroom guard: one shared heap, so a program that allocates without
  * bound would leave nothing for new programs or for any runtime allocation.
@@ -176,8 +182,11 @@ typedef struct {
   bool thread_caps[MAX_THREADS]; /* made with ...WithCaps(): deleted so */
   jmp_buf exit_jmp;
   int status;          /* exit code */
-  volatile bool kill;  /* end at the next blocking call */
-  int64_t kill_us;     /* when it was asked to */
+  /* Signals raised and not yet delivered (EXEC_SIG_*): sig_raise() sets
+   * them, sig_check() delivers them in the process's own task, at its next
+   * safe point. */
+  volatile uint32_t sigpending;
+  int64_t kill_us;     /* when EXEC_SIG_KILL was raised */
   /* It has ended (returned or sys_exit()) and its task is cleaning up
    * after it: no forced kill from now on. Stopping USB alone can take
    * longer than KILL_GRACE_MS, and a task deleted in the middle of that
@@ -285,19 +294,41 @@ static int live_children(const proc_t *p) {
   return n;
 }
 
+/* ---- signals --------------------------------------------------------- */
+
+/* sigpending is set by other tasks (the kernel's, a killer's) and taken
+ * by the process's own one: changes go under this spinlock, so a bit set
+ * while another is taken isn't lost. A read of the word alone needs none. */
+static portMUX_TYPE s_sig_mux = portMUX_INITIALIZER_UNLOCKED;
+
+/* Raise signals `sigs` for `p`: delivered at its next safe point. */
+static void sig_raise(proc_t *p, uint32_t sigs) {
+  portENTER_CRITICAL(&s_sig_mux);
+  p->sigpending |= sigs;
+  portEXIT_CRITICAL(&s_sig_mux);
+}
+
+static bool sig_is_pending(const proc_t *p, uint32_t sigs) {
+  return (p->sigpending & sigs) != 0;
+}
+
+static bool killed(const proc_t *p) {
+  return sig_is_pending(p, EXEC_SIG_KILL);
+}
+
 /* Ask `pid` and all its descendants to end. Under the lock. */
 static void mark_kill(int pid) {
   int64_t now = esp_timer_get_time();
   for (int i = 0; i < EXEC_MAX_PROCS; i++) {
     proc_t *p = &s_procs[i];
-    if (p->state == P_RUN && !p->kill && descends(p, pid)) {
+    if (p->state == P_RUN && !killed(p) && descends(p, pid)) {
       p->kill_us = now;
-      p->kill = true;
+      sig_raise(p, EXEC_SIG_KILL);
     }
   }
 }
 
-/* ---- descriptors and kill checks ------------------------------------ */
+/* ---- descriptors and safe points ------------------------------------ */
 
 /* Note that the process opened (or closed) `fd`. False if its table is
  * full: it may not have more than MAX_FDS open. */
@@ -348,23 +379,29 @@ static void fds_close_all(proc_t *p) {
   }
 }
 
-/* A safe point: end the process if it is being killed. Its own task only;
- * nothing in the kernel. Not once it is ending: its atexit() handlers may
- * wait (for the tasks it started to stop) without being cut short. */
-static void kill_check(void) {
+/* The signal dispatcher. A safe point -- a blocking call between its
+ * waits, holding no lock -- delivers the signals pending for the process,
+ * in its own task: EXEC_SIG_KILL ends it (sys_exit(), nothing after it
+ * runs). Nothing in the kernel. Not once it is ending: its atexit()
+ * handlers may wait (for the tasks it started to stop) without being cut
+ * short. */
+static void sig_check(void) {
   proc_t *p = current();
-  if (p && p->kill && !p->ending) {
-    sys_exit(EXEC_KILLED);
+  if (!p || p->ending || p->sigpending == 0) {
+    return;
+  }
+  if (killed(p)) {
+    sys_exit(EXEC_KILLED); /* never taken: it stays pending to the end */
   }
 }
 
 bool exec_kill_pending(void) {
   proc_t *p = current();
-  return p && p->kill;
+  return p && killed(p);
 }
 
-void exec_kill_point(void) {
-  kill_check();
+void exec_sig_point(void) {
+  sig_check();
 }
 
 /* Block until `fd` has data, checking for a kill meanwhile. Only for a
@@ -379,11 +416,11 @@ static void wait_readable(int fd) {
     return;
   }
   for (;;) {
-    kill_check();
+    sig_check();
     fd_set set;
     FD_ZERO(&set);
     FD_SET(fd, &set);
-    struct timeval slice = {.tv_sec = 0, .tv_usec = KILL_POLL_MS * 1000};
+    struct timeval slice = {.tv_sec = 0, .tv_usec = SIG_POLL_MS * 1000};
     if (select(fd + 1, &set, NULL, NULL, &slice) != 0) {
       return; /* readable, or select() failed: read() reports it */
     }
@@ -392,9 +429,9 @@ static void wait_readable(int fd) {
 
 /* vTaskDelay() in slices, checking for a kill. */
 static void delay_ticks(TickType_t ticks) {
-  const TickType_t slice = pdMS_TO_TICKS(KILL_POLL_MS);
+  const TickType_t slice = pdMS_TO_TICKS(SIG_POLL_MS);
   for (;;) {
-    kill_check();
+    sig_check();
     if (ticks <= slice) {
       vTaskDelay(ticks);
       return;
@@ -505,12 +542,12 @@ int exec_select(int nfds, fd_set *readfds, fd_set *writefds, fd_set *exceptfds, 
   fd_set none;
   FD_ZERO(&none);
   for (;;) {
-    kill_check();
-    int64_t left = timeout ? deadline - esp_timer_get_time() : KILL_POLL_MS * 1000;
+    sig_check();
+    int64_t left = timeout ? deadline - esp_timer_get_time() : SIG_POLL_MS * 1000;
     if (left < 0) {
       left = 0;
     }
-    struct timeval slice = {.tv_sec = 0, .tv_usec = (suseconds_t)(left < KILL_POLL_MS * 1000 ? left : KILL_POLL_MS * 1000)};
+    struct timeval slice = {.tv_sec = 0, .tv_usec = (suseconds_t)(left < SIG_POLL_MS * 1000 ? left : SIG_POLL_MS * 1000)};
     fd_set r = readfds ? *readfds : none, w = writefds ? *writefds : none, e = exceptfds ? *exceptfds : none;
     int n = select(nfds, readfds ? &r : NULL, writefds ? &w : NULL, exceptfds ? &e : NULL, &slice);
     if (n != 0 || (timeout && left == 0)) {
@@ -739,13 +776,13 @@ static int take_key(proc_t *p, int64_t wait_us) {
 int sys_getkey(void) {
   proc_t *p = current();
   for (;;) {
-    kill_check();
-    int key = p ? take_key(p, KILL_POLL_MS * 1000) : -EAGAIN;
+    sig_check();
+    int key = p ? take_key(p, SIG_POLL_MS * 1000) : -EAGAIN;
     if (key >= 0) {
       return key;
     }
     if (!p || active(p->term) != p || monitor_has_keys(p)) {
-      delay_ticks(pdMS_TO_TICKS(KILL_POLL_MS));
+      delay_ticks(pdMS_TO_TICKS(SIG_POLL_MS));
     }
   }
 }
@@ -758,7 +795,7 @@ int exec_tty_key(bool block) {
   if (block) {
     return sys_getkey();
   }
-  kill_check();
+  sig_check();
   return take_key(p, 0);
 }
 
@@ -870,7 +907,7 @@ int sys_waitpid(int pid, int *status, int options) {
       return -ECHILD;
     }
     if (running) {
-      kill_check(); /* a loop of these is a safe point too */
+      sig_check(); /* a loop of these is a safe point too */
       return 0;
     }
   }
@@ -1197,7 +1234,7 @@ static void kernel_task(void *arg) {
   int kbd = open(KBD_DEV_PATH, O_RDONLY | O_NONBLOCK);
   int guard_tick = 0;
   for (;;) {
-    vTaskDelay(pdMS_TO_TICKS(KILL_POLL_MS));
+    vTaskDelay(pdMS_TO_TICKS(SIG_POLL_MS));
     uint8_t key;
     while (kbd >= 0 && read(kbd, &key, 1) == 1) {
       if (key != KEY_MK_F_ESC) {
@@ -1215,7 +1252,7 @@ static void kernel_task(void *arg) {
     for (int i = 0; i < EXEC_MAX_PROCS; i++) {
       proc_t *p = &s_procs[i];
       lock();
-      bool stuck = p->state == P_RUN && p->kill && !p->ending && p->task &&
+      bool stuck = p->state == P_RUN && killed(p) && !p->ending && p->task &&
                    now - p->kill_us > KILL_GRACE_MS * 1000LL && live_children(p) == 0 &&
                    eTaskGetState(p->task) != eBlocked;
       unlock();
@@ -1232,7 +1269,7 @@ static void kernel_task(void *arg) {
       for (int i = 0; i < EXEC_MAX_PROCS; i++) {
         proc_t *p = &s_procs[i];
         lock();
-        TaskHandle_t t = (p->state == P_RUN && !p->kill && !p->ending) ? p->task : NULL;
+        TaskHandle_t t = (p->state == P_RUN && !killed(p) && !p->ending) ? p->task : NULL;
         int pid = p->pid;
         char name[16] = {0};
         if (t) {
@@ -1259,7 +1296,7 @@ static void kernel_task(void *arg) {
       if (ps < HEAP_RESERVE_SPIRAM || in < HEAP_RESERVE_INTERNAL) {
         lock();
         proc_t *a = active(TERM_BOARD);
-        if (a && !a->kill) {
+        if (a && !killed(a)) {
           ESP_LOGW(TAG, "heap low (PSRAM %u, internal %u B free): killing %s (pid %d)", (unsigned)ps,
                    (unsigned)in, a->name, a->pid);
           mark_kill(a->pid);
@@ -1370,7 +1407,7 @@ int exec_term_interrupt(macjr_tty_t *tty, int keep) {
   lock();
   proc_t *a = active(term_of(tty));
   int pid = 0;
-  if (a && a->pid != keep && !a->kill) {
+  if (a && a->pid != keep && !killed(a)) {
     pid = a->pid;
     ESP_LOGW(TAG, "interrupt: killing %s (pid %d)", a->name, pid);
     mark_kill(pid); /* it ends on its own; the kernel task sees to one that doesn't */

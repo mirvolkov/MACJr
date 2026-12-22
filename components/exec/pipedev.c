@@ -20,9 +20,9 @@
  * bytes then goes in whole or not at all.
  *
  * A stream buffer allows one task blocked on each side, which the turns
- * guarantee. The waits are slices of EXEC_KILL_POLL_MS: between them a
- * process that is being killed ends (exec_kill_point()), without holding
- * a turn.
+ * guarantee. The waits are slices of EXEC_SIG_POLL_MS: between them
+ * comes a safe point (exec_sig_point()), where a process that is being
+ * killed ends, without holding a turn.
  *
  * select(): a read end is readable when it has bytes or is at end of file,
  * a write end writable when there is room or no reader is left (then
@@ -246,11 +246,11 @@ static bool end_of(int fd, bool write, pipe_t **p, bool *nonblock) {
 
 /* Take a turn (rturn/wturn), checking for a kill while waiting for it. */
 static bool take_turn(SemaphoreHandle_t turn, bool nonblock) {
-  while (xSemaphoreTake(turn, nonblock ? 0 : pdMS_TO_TICKS(EXEC_KILL_POLL_MS)) != pdTRUE) {
+  while (xSemaphoreTake(turn, nonblock ? 0 : pdMS_TO_TICKS(EXEC_SIG_POLL_MS)) != pdTRUE) {
     if (nonblock) {
       return false;
     }
-    exec_kill_point();
+    exec_sig_point();
   }
   return true;
 }
@@ -270,7 +270,7 @@ static ssize_t dev_read(void *ctx, int fd, void *dst, size_t size) {
       errno = EAGAIN;
       return -1;
     }
-    size_t n = xStreamBufferReceive(p->sb, dst, size, nonblock ? 0 : pdMS_TO_TICKS(EXEC_KILL_POLL_MS));
+    size_t n = xStreamBufferReceive(p->sb, dst, size, nonblock ? 0 : pdMS_TO_TICKS(EXEC_SIG_POLL_MS));
     xSemaphoreGive(p->rturn);
     lock();
     if (n > 0) {
@@ -288,7 +288,7 @@ static ssize_t dev_read(void *ctx, int fd, void *dst, size_t size) {
       errno = EAGAIN;
       return -1;
     }
-    exec_kill_point();
+    exec_sig_point();
   }
 }
 
@@ -325,7 +325,7 @@ static ssize_t dev_write(void *ctx, int fd, const void *src, size_t size) {
       return -1;
     }
     size_t n = xStreamBufferSend(p->sb, (const char *)src + done, size - done,
-                                 nonblock ? 0 : pdMS_TO_TICKS(EXEC_KILL_POLL_MS));
+                                 nonblock ? 0 : pdMS_TO_TICKS(EXEC_SIG_POLL_MS));
     done += n;
     if (n > 0) {
       lock();
@@ -338,7 +338,7 @@ static ssize_t dev_write(void *ctx, int fd, const void *src, size_t size) {
       }
       if (exec_kill_pending()) {
         xSemaphoreGive(p->wturn); /* not taken along: the others go on */
-        exec_kill_point();
+        exec_sig_point();
       }
     }
   }
