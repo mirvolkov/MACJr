@@ -21,6 +21,10 @@ macjr_tty_t *exec_tty(void);
  * another process) and delivered to the process in its own task at its
  * next safe point. Kill: end it (exit code EXEC_KILLED). */
 #define EXEC_SIG_KILL (1u << 0)
+/* Background: tell the process (SYS_STATE_BG) and suspend it. */
+#define EXEC_SIG_BG (1u << 1)
+/* Active again: tell it (SYS_STATE_ACTIVE). */
+#define EXEC_SIG_FG (1u << 2)
 
 /* exec_kill_pending(): exec.h */
 #include "exec.h"

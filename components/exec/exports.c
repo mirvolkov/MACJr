@@ -108,6 +108,7 @@ const struct esp_elfsym g_exec_exports[] = {
   ESP_ELFSYM_EXPORT(sys_pipe),
   ESP_ELFSYM_EXPORT(sys_dup),
   ESP_ELFSYM_EXPORT(sys_procs),
+  ESP_ELFSYM_EXPORT(sys_onstate),
   EXEC_EXPORT_AS(sys_params, exec_params),
 
   /* tty (tty/tty.h) */

@@ -80,7 +80,8 @@ esp_err_t exec_kill(int pid);
 typedef struct {
   int pid, ppid;
   char state;       /* 'R' active (gets its terminal's keys), 'S' running, waiting
-                       for them, 'Z' ended, not waited for yet */
+                       for them, 'T' suspended in the background (a newer
+                       process covers it), 'Z' ended, not waited for yet */
   int term;         /* its terminal: 0 the board's, 1.. a remote one */
   uint32_t runtime; /* its task's run time so far, microseconds (wraps) */
   char name[16];

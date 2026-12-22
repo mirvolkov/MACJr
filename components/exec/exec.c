@@ -21,9 +21,9 @@
  *
  * FILO, per terminal: the newest process still running on a terminal is
  * its active one. It gets the terminal's keys (sys_getkey(), read() of
- * /dev/tty); the others wait for them. A process spawned in the
- * background (SYS_SPAWN_BG) is never the active one: the keys stay with
- * its parent.
+ * /dev/tty); the ones it covers are suspended (Lifecycle, below). A
+ * process spawned in the background (SYS_SPAWN_BG) is never the active
+ * one: the keys stay with its parent.
  *
  * Ending: a process ends when main() returns or it calls sys_exit()
  * (longjmp() back here). Its children are killed first, then the
@@ -36,7 +36,25 @@
  * Signals: the kernel raises a signal for a process by setting its bit
  * in the process's pending set (sig_raise()); the process's own task
  * delivers it at its next safe point (sig_check()), where it holds no
- * lock. So far the only one is EXEC_SIG_KILL.
+ * lock. EXEC_SIG_KILL ends it; EXEC_SIG_BG and EXEC_SIG_FG are its
+ * lifecycle.
+ *
+ * Lifecycle: a process is active while it is the top of its terminal
+ * (active(): the newest one in the foreground), or, if spawned in the
+ * background, while its parent is (up the tree: a Pool worker runs while
+ * its parent does). The others are in the background: suspended. The
+ * kernel looks again whenever a process starts or ends, and every
+ * SIG_POLL_MS (lifecycle_update()); for one whose state changed it raises
+ * EXEC_SIG_BG or EXEC_SIG_FG. At its next safe point a process going to
+ * the background calls its handler (sys_onstate()) with SYS_STATE_BG and
+ * suspends its own task there (vTaskSuspend(NULL)), holding no lock -- the
+ * kernel can't suspend it from outside: it might be holding the tty, a
+ * pipe's turn or the heap, and the process on top would wait for them.
+ * The kernel resumes it once it is active again, or is killed; its
+ * handler then gets SYS_STATE_ACTIVE and the blocking call goes on. A
+ * resume that comes before the task has quite suspended itself is tried
+ * again at the next tick. The tasks a process started itself keep
+ * running.
  *
  * Killing: exec_kill() raises EXEC_SIG_KILL for the process and all its
  * descendants, and returns once they are gone. Each ends at its next
@@ -187,6 +205,13 @@ typedef struct {
    * safe point. */
   volatile uint32_t sigpending;
   int64_t kill_us;     /* when EXEC_SIG_KILL was raised */
+  /* Lifecycle: the state the kernel last gave it (true: active), whether
+   * its task is suspended in park() for the background, its handler
+   * (sys_onstate()) and whether that is running now. */
+  volatile bool want_fg;
+  volatile bool parked;
+  sys_state_fn onstate;
+  bool in_handler;
   /* It has ended (returned or sys_exit()) and its task is cleaning up
    * after it: no forced kill from now on. Stopping USB alone can take
    * longer than KILL_GRACE_MS, and a task deleted in the middle of that
@@ -316,6 +341,86 @@ static bool killed(const proc_t *p) {
   return sig_is_pending(p, EXEC_SIG_KILL);
 }
 
+/* Take signal `sig` off `p`'s pending set: true if it was there. */
+static bool sig_take(proc_t *p, uint32_t sig) {
+  portENTER_CRITICAL(&s_sig_mux);
+  bool was = (p->sigpending & sig) != 0;
+  p->sigpending &= ~sig;
+  portEXIT_CRITICAL(&s_sig_mux);
+  return was;
+}
+
+/* ---- lifecycle -------------------------------------------------------- */
+
+/* Should `p` be active: the top of its terminal, or, spawned in the
+ * background, its parent active (the kernel always is). Under the lock. */
+static bool should_be_active(const proc_t *p) {
+  for (int hops = 0; p->bg && hops < EXEC_MAX_PROCS; hops++) {
+    const proc_t *parent = p->ppid == EXEC_PID_KERNEL ? NULL : find(p->ppid);
+    if (!parent || parent->state != P_RUN) {
+      return true;
+    }
+    p = parent;
+  }
+  return !p->bg && active(p->term) == p;
+}
+
+/* Give every process the state it should have: raise EXEC_SIG_BG or
+ * EXEC_SIG_FG where it changed, and resume a suspended one that is active
+ * again, or killed. Under the lock. */
+static void lifecycle_update(void) {
+  for (int i = 0; i < EXEC_MAX_PROCS; i++) {
+    proc_t *p = &s_procs[i];
+    if (p->state != P_RUN || !p->task) {
+      continue;
+    }
+    bool fg = should_be_active(p);
+    if (fg != p->want_fg) {
+      p->want_fg = fg;
+      portENTER_CRITICAL(&s_sig_mux);
+      if (!fg) {
+        p->sigpending = (p->sigpending & ~EXEC_SIG_FG) | EXEC_SIG_BG;
+      } else if (p->sigpending & EXEC_SIG_BG) {
+        p->sigpending &= ~EXEC_SIG_BG; /* back before it knew: nothing to tell */
+      } else {
+        p->sigpending |= EXEC_SIG_FG;
+      }
+      portEXIT_CRITICAL(&s_sig_mux);
+    }
+    if ((fg || killed(p)) && p->parked && eTaskGetState(p->task) == eSuspended) {
+      vTaskResume(p->task);
+    }
+  }
+}
+
+/* Tell the process its new state, if it has a handler. */
+static void state_notify(proc_t *p, int state) {
+  if (p->onstate) {
+    p->in_handler = true;
+    p->onstate(state);
+    p->in_handler = false;
+  }
+}
+
+/* Suspend the calling process's task until it is active again or killed. */
+static void park(proc_t *p) {
+  while (!p->want_fg && !killed(p)) {
+    p->parked = true;
+    vTaskSuspend(NULL); /* lifecycle_update() resumes it */
+    p->parked = false;
+  }
+}
+
+sys_state_fn sys_onstate(sys_state_fn fn) {
+  proc_t *p = current();
+  if (!p) {
+    return NULL;
+  }
+  sys_state_fn before = p->onstate;
+  p->onstate = fn;
+  return before;
+}
+
 /* Ask `pid` and all its descendants to end. Under the lock. */
 static void mark_kill(int pid) {
   int64_t now = esp_timer_get_time();
@@ -324,6 +429,9 @@ static void mark_kill(int pid) {
     if (p->state == P_RUN && !killed(p) && descends(p, pid)) {
       p->kill_us = now;
       sig_raise(p, EXEC_SIG_KILL);
+      if (p->parked && p->task && eTaskGetState(p->task) == eSuspended) {
+        vTaskResume(p->task); /* suspended in the background: wake it to end */
+      }
     }
   }
 }
@@ -382,9 +490,11 @@ static void fds_close_all(proc_t *p) {
 /* The signal dispatcher. A safe point -- a blocking call between its
  * waits, holding no lock -- delivers the signals pending for the process,
  * in its own task: EXEC_SIG_KILL ends it (sys_exit(), nothing after it
- * runs). Nothing in the kernel. Not once it is ending: its atexit()
- * handlers may wait (for the tasks it started to stop) without being cut
- * short. */
+ * runs); EXEC_SIG_BG tells its handler and suspends it here until it is
+ * active again, then tells the handler that. Nothing in the kernel. Not
+ * once it is ending: its atexit() handlers may wait (for the tasks it
+ * started to stop) without being cut short. Within its state handler only
+ * a kill: the handler isn't called again from inside itself. */
 static void sig_check(void) {
   proc_t *p = current();
   if (!p || p->ending || p->sigpending == 0) {
@@ -392,6 +502,20 @@ static void sig_check(void) {
   }
   if (killed(p)) {
     sys_exit(EXEC_KILLED); /* never taken: it stays pending to the end */
+  }
+  if (p->in_handler) {
+    return;
+  }
+  if (sig_take(p, EXEC_SIG_BG)) {
+    state_notify(p, SYS_STATE_BG);
+    park(p);
+    if (killed(p)) {
+      sys_exit(EXEC_KILLED);
+    }
+    sig_take(p, EXEC_SIG_FG); /* the resume's: told right here */
+    state_notify(p, SYS_STATE_ACTIVE);
+  } else {
+    sig_take(p, EXEC_SIG_FG); /* a FG without a BG before it: nothing changed for it */
   }
 }
 
@@ -1168,6 +1292,7 @@ static void finish(proc_t *p) {
   }
   lock();
   p->state = P_ENDED;
+  lifecycle_update(); /* the one under it is active again */
   /* the last one, not counting a remote terminal's first process (its
    * shell): those stay for the session and take nothing from the system */
   bool last = true;
@@ -1248,6 +1373,9 @@ static void kernel_task(void *arg) {
       }
       unlock();
     }
+    lock();
+    lifecycle_update(); /* and a resume that came too early, again */
+    unlock();
     int64_t now = esp_timer_get_time();
     for (int i = 0; i < EXEC_MAX_PROCS; i++) {
       proc_t *p = &s_procs[i];
@@ -1575,6 +1703,7 @@ static esp_err_t spawn(macjr_tty_t *tty, const char *path, macjr_main_t entry, i
     lock(); /* running from the moment its task exists */
     p->state = P_RUN;
     p->seq = ++s_seq;
+    p->want_fg = true;
     if (!p->bg) {
       s_terms[p->term].owner = -1; /* fresh keys: none from before it (its PID may be reused) */
     }
@@ -1587,6 +1716,8 @@ static esp_err_t spawn(macjr_tty_t *tty, const char *path, macjr_main_t entry, i
       p->state = P_LOADING;
       p->task = NULL;
       ret = ESP_ERR_NO_MEM;
+    } else {
+      lifecycle_update(); /* the ones it covers go to the background */
     }
     unlock();
   }
@@ -1690,7 +1821,7 @@ int exec_procs(exec_proc_info_t *out, int max) {
     proc_t *p = list[n];
     out[n].pid = p->pid;
     out[n].ppid = p->ppid;
-    out[n].state = p->state == P_ENDED ? 'Z' : p == active(p->term) ? 'R' : 'S';
+    out[n].state = p->state == P_ENDED ? 'Z' : p->parked ? 'T' : p == active(p->term) ? 'R' : 'S';
     out[n].term = p->term;
     out[n].runtime = 0;
     if (p->task) {
