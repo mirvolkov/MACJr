@@ -10,8 +10,8 @@
  * core's idle task did NOT run since the previous refresh (both counters
  * are esp_timer microseconds, so 32-bit wrap-around cancels out in deltas).
  *
- * Holding F alone (HELP_HOLD_MS) puts up a window with the F + key
- * chords over the screen, until F is let go or a key comes in.
+ * Pressing F puts up a window with the F + key chords over the screen
+ * at once, until F is let go or a key comes in.
  *
  * FIRMWARE_KEY puts up the firmware selector: MacJr or SDR, each in its
  * own flash slot; choosing one restarts the board into it.
@@ -696,8 +696,7 @@ bool monitor_is_open(void) {
 
 /* ---- F held alone: the chords ------------------------------------------ */
 
-#define HELP_HOLD_MS 150 /* F down this long, alone: the window goes up (a tap is shorter) */
-#define HELP_POLL_MS 20  /* the monitor task's key polling */
+#define HELP_POLL_MS 10  /* the monitor task's key polling */
 #define HELP_W       32  /* frame included */
 
 /* The F + key chords (keyboard.h), as the window lists them. The font has
@@ -716,7 +715,7 @@ static const char *const s_help_lines[] = {
 
 static bool s_help;           /* the window is up */
 static bool s_help_armed;     /* F is down, no key came since it went down */
-static TickType_t s_help_down; /* when F went down */
+static bool s_help_f;         /* F was down at the previous poll */
 
 /* Put the window up over the program's screen, on the monitor's tty. The
  * monitor isn't "open" (s_open): programs keep getting their keys. */
@@ -745,21 +744,20 @@ static void help_hide(void) {
   }
 }
 
-/* Between keys: up after F is held alone for HELP_HOLD_MS, down when it
- * is let go. */
+/* Between keys: up as soon as F goes down, down when it is let go. */
 static void help_poll(void) {
   bool f_down = keyboard_key_down(KEY_MK_F);
   if (!f_down) {
     help_hide();
     s_help_armed = false;
-    s_help_down = 0;
+    s_help_f = false;
     return;
   }
-  if (!s_help_down) { /* F just went down */
-    s_help_down = xTaskGetTickCount();
+  if (!s_help_f) { /* F just went down */
+    s_help_f = true;
     s_help_armed = true;
   }
-  if (s_help_armed && !s_help && !s_open && xTaskGetTickCount() - s_help_down >= pdMS_TO_TICKS(HELP_HOLD_MS)) {
+  if (s_help_armed && !s_help && !s_open) {
     help_show();
   }
 }
