@@ -1,12 +1,10 @@
 OS:
-- KERNEL
-  - signal dispatcher + app lifecycle + vTaskSuspend for bg processes
-  - per-app stack definition
 - unix-like src distribution model (compile, register, open by extension)
-- local transformer - just for fun
+- graphic UI 
 
 Extensions:
 - timer chip powered by battery
+- mount USB flash drive
 - extend external port with SPI
 - sdcard in 4-bit SD/MMC mode (+ 2 pins wire requested)
 - UART DB9 output + pow inject + uart_set_line_inverse -> test radar, gps 
