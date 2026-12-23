@@ -93,7 +93,7 @@ extern const unsigned char macjr_font_builtin_8x16[256][16];
 const struct esp_elfsym g_exec_exports[] = {
   /* MacJr API (sdk/include/macjr.h) */
   ESP_ELFSYM_EXPORT(sys_getkey),
-  ESP_ELFSYM_EXPORT(keyboard_key_down),
+  EXEC_EXPORT_AS(keyboard_key_down, exec_keyboard_key_down),
   ESP_ELFSYM_EXPORT(sys_millis),
   ESP_ELFSYM_EXPORT(sys_delay),
   ESP_ELFSYM_EXPORT(sys_cpu),

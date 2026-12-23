@@ -27,6 +27,7 @@ int exec_close(int fd);
 ssize_t exec_read(int fd, void *buf, size_t len);
 ssize_t exec_write(int fd, const void *buf, size_t len);
 int exec_select(int nfds, fd_set *readfds, fd_set *writefds, fd_set *exceptfds, struct timeval *timeout);
+bool exec_keyboard_key_down(uint8_t code); /* false while the process isn't the top of its terminal */
 void exec_vTaskDelay(TickType_t ticks);
 
 /* Tasks a program starts: the same calls, noting the task as the

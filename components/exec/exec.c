@@ -21,7 +21,7 @@
  *
  * FILO, per terminal: the newest process still running on a terminal is
  * its active one. It gets the terminal's keys (sys_getkey(), read() of
- * /dev/tty); the ones it covers are suspended (Lifecycle, below). A
+ * /dev/tty); the ones it covers are in the background (Lifecycle, below). A
  * process spawned in the background (SYS_SPAWN_BG) is never the active
  * one: the keys stay with its parent.
  *
@@ -42,19 +42,26 @@
  * Lifecycle: a process is active while it is the top of its terminal
  * (active(): the newest one in the foreground), or, if spawned in the
  * background, while its parent is (up the tree: a Pool worker runs while
- * its parent does). The others are in the background: suspended. The
- * kernel looks again whenever a process starts or ends, and every
- * SIG_POLL_MS (lifecycle_update()); for one whose state changed it raises
- * EXEC_SIG_BG or EXEC_SIG_FG. At its next safe point a process going to
- * the background calls its handler (sys_onstate()) with SYS_STATE_BG and
- * suspends its own task there (vTaskSuspend(NULL)), holding no lock -- the
- * kernel can't suspend it from outside: it might be holding the tty, a
- * pipe's turn or the heap, and the process on top would wait for them.
- * The kernel resumes it once it is active again, or is killed; its
- * handler then gets SYS_STATE_ACTIVE and the blocking call goes on. A
- * resume that comes before the task has quite suspended itself is tried
- * again at the next tick. The tasks a process started itself keep
- * running.
+ * its parent does). The others are in the background. The kernel looks
+ * again whenever a process starts or ends, and every SIG_POLL_MS
+ * (lifecycle_update()); for one whose state changed it raises EXEC_SIG_BG
+ * or EXEC_SIG_FG, and at its next safe point the process's handler
+ * (sys_onstate()) is told: SYS_STATE_BG, SYS_STATE_ACTIVE.
+ *
+ * With EXEC_SUSPEND_BG (off for now) a process going to the background
+ * also suspends its own task at that safe point (vTaskSuspend(NULL)),
+ * holding no lock -- the kernel can't suspend it from outside: it might be
+ * holding the tty, a pipe's turn or the heap, and the process on top would
+ * wait for them. The kernel resumes it once it is active again, or is
+ * killed, and the blocking call goes on. A resume that comes before the
+ * task has quite suspended itself is tried again at the next tick. The
+ * tasks a process started itself keep running.
+ *
+ * Keys: only the top of a terminal gets them, however it reads them --
+ * sys_getkey() and /dev/tty (take_key()), its own descriptors of
+ * /dev/kbrd (kbd_wait(), exec_select()), keyboard_key_down(). A covered
+ * one waits; what its /dev/kbrd descriptors got meanwhile was meant for
+ * the one on top and is dropped once the keys are its again (kbd_gate()).
  *
  * Killing: exec_kill() raises EXEC_SIG_KILL for the process and all its
  * descendants, and returns once they are gone. Each ends at its next
@@ -132,6 +139,11 @@ _Static_assert(SYS_KEY_ENTER == KEY_MK_ENTER && SYS_KEY_ESC == KEY_ESC,
                "macjr.h key codes out of sync with keyboard.h");
 
 #define SIG_POLL_MS  EXEC_SIG_POLL_MS /* slice of a blocking call between safe points */
+/* Suspend a process's task while it is in the background (Lifecycle,
+ * above). Off: it keeps running, told only (sys_onstate()), without keys. */
+#ifndef EXEC_SUSPEND_BG
+#define EXEC_SUSPEND_BG 0
+#endif
 #define KILL_GRACE_MS 1000 /* before a process that doesn't wait is deleted */
 
 /* Proactive stack guard: a task stack overflow is caught only by the canary
@@ -160,6 +172,7 @@ _Static_assert(SYS_KEY_ENTER == KEY_MK_ENTER && SYS_KEY_ESC == KEY_ESC,
 #define MAX_CHILDREN  9    /* child numbers 1..9: the last digit of a PID */
 #define KERNEL_PRIORITY 2  /* the kernel task, on CPU0 */
 #define MAX_GIVE_FDS  16   /* descriptors sys_spawn_ex() hands over */
+#define MAX_KBD_FDS   4    /* of /dev/kbrd, kept out of a covered process's reach */
 #define MAX_ATEXIT    8    /* atexit() handlers of a process */
 #define MAX_THREADS   8    /* tasks a process may start (xTaskCreate...) */
 #define MAX_TERMS     (1 + EXEC_MAX_REMOTE) /* the board's and the remote ones */
@@ -210,8 +223,13 @@ typedef struct {
    * (sys_onstate()) and whether that is running now. */
   volatile bool want_fg;
   volatile bool parked;
+  bool told_fg;        /* the state its handler was told last: active */
   sys_state_fn onstate;
   bool in_handler;
+  /* Its descriptors of /dev/kbrd (-1 = free), and whether it had the keys
+   * when it last looked (kbd_gate()). */
+  int kbd_fds[MAX_KBD_FDS];
+  bool had_keys;
   /* It has ended (returned or sys_exit()) and its task is cleaning up
    * after it: no forced kill from now on. Stopping USB alone can take
    * longer than KILL_GRACE_MS, and a task deleted in the middle of that
@@ -402,6 +420,7 @@ static void state_notify(proc_t *p, int state) {
   }
 }
 
+#if EXEC_SUSPEND_BG
 /* Suspend the calling process's task until it is active again or killed. */
 static void park(proc_t *p) {
   while (!p->want_fg && !killed(p)) {
@@ -410,6 +429,7 @@ static void park(proc_t *p) {
     p->parked = false;
   }
 }
+#endif
 
 sys_state_fn sys_onstate(sys_state_fn fn) {
   proc_t *p = current();
@@ -490,11 +510,12 @@ static void fds_close_all(proc_t *p) {
 /* The signal dispatcher. A safe point -- a blocking call between its
  * waits, holding no lock -- delivers the signals pending for the process,
  * in its own task: EXEC_SIG_KILL ends it (sys_exit(), nothing after it
- * runs); EXEC_SIG_BG tells its handler and suspends it here until it is
- * active again, then tells the handler that. Nothing in the kernel. Not
- * once it is ending: its atexit() handlers may wait (for the tasks it
- * started to stop) without being cut short. Within its state handler only
- * a kill: the handler isn't called again from inside itself. */
+ * runs); EXEC_SIG_BG and EXEC_SIG_FG tell its handler the new state (with
+ * EXEC_SUSPEND_BG it is suspended here in between). Nothing in the
+ * kernel. Not once it is ending: its atexit() handlers may wait (for the
+ * tasks it started to stop) without being cut short. Within its state
+ * handler only a kill: the handler isn't called again from inside
+ * itself. */
 static void sig_check(void) {
   proc_t *p = current();
   if (!p || p->ending || p->sigpending == 0) {
@@ -506,16 +527,23 @@ static void sig_check(void) {
   if (p->in_handler) {
     return;
   }
-  if (sig_take(p, EXEC_SIG_BG)) {
+  sig_take(p, EXEC_SIG_FG); /* the state itself is want_fg: told if it differs */
+  if (sig_take(p, EXEC_SIG_BG) && p->told_fg) {
+    p->told_fg = false;
     state_notify(p, SYS_STATE_BG);
+  }
+#if EXEC_SUSPEND_BG
+  if (!p->told_fg) {
     park(p);
     if (killed(p)) {
       sys_exit(EXEC_KILLED);
     }
     sig_take(p, EXEC_SIG_FG); /* the resume's: told right here */
+  }
+#endif
+  if (!p->told_fg && p->want_fg) {
+    p->told_fg = true;
     state_notify(p, SYS_STATE_ACTIVE);
-  } else {
-    sig_take(p, EXEC_SIG_FG); /* a FG without a BG before it: nothing changed for it */
   }
 }
 
@@ -526,6 +554,92 @@ bool exec_kill_pending(void) {
 
 void exec_sig_point(void) {
   sig_check();
+}
+
+/* ---- keys for a process's own /dev/kbrd ------------------------------- */
+
+static bool is_kbd_fd(const proc_t *p, int fd) {
+  for (int i = 0; i < MAX_KBD_FDS; i++) {
+    if (p->kbd_fds[i] == fd) {
+      return fd >= 0;
+    }
+  }
+  return false;
+}
+
+static bool has_kbd_fds(const proc_t *p) {
+  for (int i = 0; i < MAX_KBD_FDS; i++) {
+    if (p->kbd_fds[i] >= 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/* Drop what `p`'s /dev/kbrd descriptors hold. */
+static void kbd_flush(proc_t *p) {
+  for (int i = 0; i < MAX_KBD_FDS; i++) {
+    int fd = p->kbd_fds[i];
+    int flags = fd >= 0 ? fcntl(fd, F_GETFL) : -1;
+    if (flags < 0) {
+      continue;
+    }
+    fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+    uint8_t junk[16];
+    while (read(fd, junk, sizeof(junk)) > 0) {
+    }
+    fcntl(fd, F_SETFL, flags);
+  }
+}
+
+/* May `p` take keys now: is it the top of its terminal? Coming back to
+ * the top, it drops what came in while it wasn't: the keys of the one
+ * that was. */
+static bool kbd_gate(proc_t *p) {
+  lock();
+  bool mine = active(p->term) == p;
+  unlock();
+  if (mine && !p->had_keys) {
+    kbd_flush(p);
+  }
+  p->had_keys = mine;
+  return mine;
+}
+
+/* A read() of `p`'s /dev/kbrd descriptor `fd`: wait (checking for
+ * signals) while it isn't the top, and, if `fd` blocks, until a key is
+ * there. False (EAGAIN) for a non-blocking one that may not take keys. */
+static bool kbd_wait(proc_t *p, int fd) {
+  int flags = fcntl(fd, F_GETFL);
+  bool block = flags >= 0 && !(flags & O_NONBLOCK);
+  for (;;) {
+    sig_check();
+    if (!kbd_gate(p)) {
+      if (!block) {
+        return false;
+      }
+      vTaskDelay(pdMS_TO_TICKS(SIG_POLL_MS));
+      continue;
+    }
+    if (!block) {
+      return true;
+    }
+    fd_set set;
+    FD_ZERO(&set);
+    FD_SET(fd, &set);
+    struct timeval slice = {.tv_sec = 0, .tv_usec = SIG_POLL_MS * 1000};
+    if (select(fd + 1, &set, NULL, NULL, &slice) != 0) {
+      return true; /* a key, or select() failed: read() reports it */
+    }
+  }
+}
+
+bool exec_keyboard_key_down(uint8_t code) {
+  proc_t *p = current();
+  if (p && !kbd_gate(p)) {
+    return false; /* the keys are the top one's */
+  }
+  return keyboard_key_down(code);
 }
 
 /* Block until `fd` has data, checking for a kill meanwhile. Only for a
@@ -569,15 +683,24 @@ static void delay_ticks(TickType_t ticks) {
  * isn't known to have would outlive it, and couldn't be handed over). */
 int exec_open(const char *path, int flags, int mode) {
   proc_t *p = current();
-  char kbd[KBD_SOURCE_PATH_MAX];
+  char src[KBD_SOURCE_PATH_MAX];
   if (p && p->term != TERM_BOARD && path && strcmp(path, KBD_DEV_PATH) == 0) {
-    path = keyboard_source_path(s_terms[p->term].src, kbd); /* its terminal's keys */
+    path = keyboard_source_path(s_terms[p->term].src, src); /* its terminal's keys */
   }
+  bool kbd = p && path && strncmp(path, KBD_DEV_PATH, strlen(KBD_DEV_PATH)) == 0;
   int fd = open(path, flags, mode);
   if (fd >= 0 && !fd_track(fd, true)) {
     close(fd);
     errno = EMFILE;
     return -1;
+  }
+  if (fd >= 0 && kbd) {
+    for (int i = 0; i < MAX_KBD_FDS; i++) {
+      if (p->kbd_fds[i] < 0) {
+        p->kbd_fds[i] = fd;
+        break;
+      }
+    }
   }
   return fd;
 }
@@ -596,6 +719,12 @@ int exec_close(int fd) {
     return 0; /* the tty stays the process's */
   }
   fd_track(fd, false);
+  proc_t *p = current();
+  for (int i = 0; p && i < MAX_KBD_FDS; i++) {
+    if (p->kbd_fds[i] == fd) {
+      p->kbd_fds[i] = -1;
+    }
+  }
   return close(fd);
 }
 
@@ -603,6 +732,14 @@ ssize_t exec_read(int fd, void *buf, size_t len) {
   int std = std_of(fd);
   if (std >= 0) {
     fd = std;
+  }
+  proc_t *p = current();
+  if (p && is_kbd_fd(p, fd)) {
+    if (!kbd_wait(p, fd)) {
+      errno = EAGAIN;
+      return -1;
+    }
+    return read(fd, buf, len);
   }
   wait_readable(fd);
   return read(fd, buf, len);
@@ -665,6 +802,7 @@ int exec_select(int nfds, fd_set *readfds, fd_set *writefds, fd_set *exceptfds, 
   int64_t deadline = timeout ? esp_timer_get_time() + timeout->tv_sec * 1000000LL + timeout->tv_usec : 0;
   fd_set none;
   FD_ZERO(&none);
+  proc_t *p = current();
   for (;;) {
     sig_check();
     int64_t left = timeout ? deadline - esp_timer_get_time() : SIG_POLL_MS * 1000;
@@ -673,6 +811,32 @@ int exec_select(int nfds, fd_set *readfds, fd_set *writefds, fd_set *exceptfds, 
     }
     struct timeval slice = {.tv_sec = 0, .tv_usec = (suseconds_t)(left < SIG_POLL_MS * 1000 ? left : SIG_POLL_MS * 1000)};
     fd_set r = readfds ? *readfds : none, w = writefds ? *writefds : none, e = exceptfds ? *exceptfds : none;
+    /* not the top: its /dev/kbrd descriptors aren't readable for it */
+    if (readfds && p && has_kbd_fds(p) && !kbd_gate(p)) {
+      for (int i = 0; i < MAX_KBD_FDS; i++) {
+        if (p->kbd_fds[i] >= 0 && p->kbd_fds[i] < nfds) {
+          FD_CLR(p->kbd_fds[i], &r);
+        }
+      }
+      bool any = false;
+      for (int fd = 0; fd < nfds && !any; fd++) {
+        any = FD_ISSET(fd, &r) || FD_ISSET(fd, &w) || FD_ISSET(fd, &e);
+      }
+      if (!any) { /* nothing else to wait on: the slice is a delay */
+        vTaskDelay(pdMS_TO_TICKS(slice.tv_usec / 1000) + 1);
+        if (timeout && left == 0) {
+          *readfds = none;
+          if (writefds) {
+            *writefds = none;
+          }
+          if (exceptfds) {
+            *exceptfds = none;
+          }
+          return 0;
+        }
+        continue;
+      }
+    }
     int n = select(nfds, readfds ? &r : NULL, writefds ? &w : NULL, exceptfds ? &e : NULL, &slice);
     if (n != 0 || (timeout && left == 0)) {
       if (n >= 0) { /* the sets say what is ready (nothing on a timeout) */
@@ -1651,6 +1815,11 @@ static esp_err_t spawn(macjr_tty_t *tty, const char *path, macjr_main_t entry, i
   p->ppid = ppid;
   p->std = -1;
   p->bg = opts && (opts->flags & SYS_SPAWN_BG);
+  p->told_fg = true;
+  p->had_keys = !p->bg; /* a fresh reader holds nothing: no drop at its first look */
+  for (int i = 0; i < MAX_KBD_FDS; i++) {
+    p->kbd_fds[i] = -1;
+  }
   p->term = parent ? parent->term : term_of(tty);
   for (int i = 0; i < MAX_FDS; i++) {
     p->fds[i] = -1;

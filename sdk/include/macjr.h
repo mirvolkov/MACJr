@@ -152,7 +152,7 @@ void sys_exit(int status) __attribute__((noreturn));
  * 1, 2, 3...; the children of process P are P * 10 + 1, P * 10 + 2...
  * (11, 12, 111). The newest process running on a terminal (not counting
  * those in the background, sys_spawn_ex()) is its active one: it gets the
- * keys; the ones it covers are suspended (sys_onstate()). A child draws on its parent's
+ * keys; the ones it covers are in the background (sys_onstate()). A child draws on its parent's
  * tty and reads its terminal's keys: the board's, or an SSH session's. Errors are negative errno values (errno itself isn't
  * available to programs). */
 
@@ -208,7 +208,8 @@ int sys_waitpid(int pid, int *status, int options);
 typedef struct {
   int pid, ppid;
   char state;       /* R active (gets the keys), S running, T suspended in
-                       the background (sys_onstate()), Z ended */
+                       the background (firmware built with EXEC_SUSPEND_BG),
+                       Z ended */
   int term;         /* its terminal: 0 the board's, 1.. a remote one */
   uint32_t runtime; /* run time so far, microseconds (wraps) */
   char name[16];
@@ -223,15 +224,18 @@ int sys_procs(sys_proc_t *out, int max);
  * process covers it (it ran a program and waits for it), it goes to the
  * background: at its next blocking call -- sys_getkey(), read(),
  * select(), the delays, sys_wait() -- its handler, if it set one, is
- * called with SYS_STATE_BG, and the process is suspended right there. It
- * runs no more until it is active again (the program over it has ended):
- * then the handler is called with SYS_STATE_ACTIVE and the blocking call
- * goes on. A kill wakes a suspended process, and it ends. Tasks the
- * program started itself (xTaskCreate...) aren't suspended.
+ * called with SYS_STATE_BG; once it is active again (the program over it
+ * has ended), at its next blocking call, with SYS_STATE_ACTIVE.
+ *
+ * A covered process keeps running, but gets no keys, however it reads
+ * them: sys_getkey() and read() of /dev/kbrd wait (a non-blocking read()
+ * fails with EAGAIN), select() doesn't see its /dev/kbrd as readable,
+ * keyboard_key_down() says false. The keys typed meanwhile were the other
+ * program's: it never gets them.
  *
  * The handler runs in the process's own task, in the middle of whatever
  * blocking call it was in: keep it short and don't wait in it (a wait in
- * it doesn't suspend again). For SYS_STATE_BG the screen is already the
+ * it doesn't call it again). For SYS_STATE_BG the screen is already the
  * other program's: don't draw. For SYS_STATE_ACTIVE it is the process's
  * again -- the program over it drew on it -- a good moment to note that
  * it must be redrawn.
