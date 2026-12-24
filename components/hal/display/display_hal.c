@@ -31,19 +31,18 @@ static inline uint16_t to565(uint32_t rgb888)
  * rows of pixels into a single persistent DMA buffer and only hit the SPI
  * bus when a call no longer fits the buffered window (or at end_frame).
  *
- * The window is double-buffered: flush_row() only queues the transfer and
- * switches to the other buffer, so drawing the next window overlaps with
- * sending this one. A buffer is reused only after its last transfer is done.
+ * flush_row() waits until the transfer is done before drawing goes on. The
+ * window was double-buffered once, the next one drawn while DMA sent this
+ * one: in DOOM (bands converted with the vector unit while the previous one
+ * went out) the panel then showed whole bands in wrong colors, though the
+ * bytes were right (s_shadow). Waiting costs ~1 ms a frame.
  *
  * The panel can't be read back, so whatever goes to it is also kept in
  * s_shadow, a copy of the screen in PSRAM, for screenshots.
  */
 #define ROW_BUF_CAP LCD_BUF_LINES /* px tall: the bus's largest transfer */
 
-static uint16_t *s_bufs[2];      /* both the same buffer if the second didn't fit */
-static uint32_t s_buf_ticket[2]; /* lcd_wait() ticket of each buffer's last transfer */
-static int s_cur;                /* buffer being drawn into */
-static uint16_t *s_row_buf;      /* s_bufs[s_cur] */
+static uint16_t *s_row_buf; /* the window's pixels, DMA-capable */
 static int s_row_y0 = -1; /* top y of the buffered window, -1 = empty */
 static int s_row_h = 0;   /* valid rows currently held in s_row_buf */
 static uint16_t *s_shadow; /* the whole screen as sent, NULL if it didn't fit */
@@ -170,12 +169,7 @@ static void flush_row(macjr_hal_display_t *d)
         }
     }
     if (sent) {
-        /* Leave this buffer to DMA and draw on in the other one, once the
-         * transfer that last read it is done. */
-        s_buf_ticket[s_cur] = ticket;
-        s_cur ^= 1;
-        s_row_buf = s_bufs[s_cur];
-        lcd_wait(s_bufs[0] == s_bufs[1] ? ticket : s_buf_ticket[s_cur]);
+        lcd_wait(ticket); /* nothing is drawn while DMA reads the buffer: see above */
     }
     s_row_y0 = -1;
     s_row_h = 0;
@@ -567,17 +561,11 @@ macjr_hal_display_t *display_hal_init(void)
 
     size_t buf_size = (size_t)LCD_H_RES * ROW_BUF_CAP * sizeof(uint16_t);
     /* 16-byte aligned (each row too, 640 bytes): the vector unit's stores */
-    s_bufs[0] = heap_caps_aligned_alloc(16, buf_size, MALLOC_CAP_DMA);
-    if (!s_bufs[0]) {
+    s_row_buf = heap_caps_aligned_alloc(16, buf_size, MALLOC_CAP_DMA);
+    if (!s_row_buf) {
         ESP_LOGE(TAG, "failed to allocate row buffer");
         return NULL;
     }
-    s_bufs[1] = heap_caps_aligned_alloc(16, buf_size, MALLOC_CAP_DMA);
-    if (!s_bufs[1]) {
-        ESP_LOGW(TAG, "no room for a second row buffer, drawing and sending in turn");
-        s_bufs[1] = s_bufs[0];
-    }
-    s_row_buf = s_bufs[0];
     s_shadow = heap_caps_calloc((size_t)LCD_H_RES * LCD_V_RES, sizeof(uint16_t), MALLOC_CAP_SPIRAM);
     if (!s_shadow) {
         ESP_LOGW(TAG, "no room for a copy of the screen: no screenshots");

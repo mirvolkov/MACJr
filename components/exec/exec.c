@@ -953,10 +953,13 @@ void exec_vTaskDeleteWithCaps(TaskHandle_t task) {
   vTaskDeleteWithCaps(task);
 }
 
+static void (*s_kill_cleanup)(void *task); /* exec_set_kill_cleanup() */
+
 /* The tasks `p` started that are still there: deleted, before its code
  * goes. A program stops its tasks itself (in an atexit() handler); this is
  * for one that didn't, or was killed: a task deleted in the middle of a
- * call may leave a lock of that call taken. */
+ * call may leave a lock of that call taken -- the display's is handed back
+ * (s_kill_cleanup), as for the program's own task. */
 static void threads_end(proc_t *p) {
   for (int t = 0; t < MAX_THREADS; t++) {
     lock();
@@ -972,6 +975,9 @@ static void threads_end(proc_t *p) {
       vTaskDeleteWithCaps(h);
     } else {
       vTaskDelete(h);
+    }
+    if (s_kill_cleanup) {
+      s_kill_cleanup(h); /* a drawing task deleted mid-frame: the panel's lock back */
     }
   }
 }
@@ -1378,8 +1384,6 @@ static void system_release(void) {
 /* Called with a deleted task's handle so a firmware resource it may have
  * held at the instant of deletion can be handed back (the display draw lock:
  * display_hal's macjr_display_abandon, wired in by main). NULL until set. */
-static void (*s_kill_cleanup)(void *task);
-
 void exec_set_kill_cleanup(void (*cb)(void *task)) {
   s_kill_cleanup = cb;
 }
