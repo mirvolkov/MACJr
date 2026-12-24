@@ -1360,6 +1360,25 @@ static void gfx_rgb(macjr_hal_display_t *d, int x, int y, int w, int h, const ui
   gfx_touched(g);
 }
 
+static void gfx_xrgb(macjr_hal_display_t *d, int x, int y, int w, int h, const uint32_t *px) {
+  gfx_t *g = (gfx_t *)d;
+  int w0 = w, sx, sy;
+  if (!gfx_clip(g, &x, &y, &w, &h, &sx, &sy)) {
+    return;
+  }
+  for (int r = 0; r < h; r++) {
+    uint8_t *out = g->px + ((size_t)(y + r) * g->w + x) * 3;
+    const uint32_t *in = px + (size_t)(r + sy) * w0 + sx;
+    for (int i = 0; i < w; i++, out += 3) {
+      uint32_t v = in[i];
+      out[0] = (uint8_t)(v >> 16);
+      out[1] = (uint8_t)(v >> 8);
+      out[2] = (uint8_t)v;
+    }
+  }
+  gfx_touched(g);
+}
+
 static void gfx_read(macjr_hal_display_t *d, uint8_t *rgb) {
   const gfx_t *g = (const gfx_t *)d;
   memcpy(rgb, g->px, (size_t)g->w * g->h * 3);
@@ -1387,6 +1406,7 @@ static gfx_t *gfx_new(int w, int h) {
       .blit_1bpp_mask = gfx_mask,
       .blit_rgb888 = gfx_rgb,
       .read_rgb888 = gfx_read,
+      .blit_xrgb8888 = gfx_xrgb,
   };
   return g;
 }

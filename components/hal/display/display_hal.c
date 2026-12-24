@@ -284,26 +284,153 @@ static void blit_band(macjr_hal_display_t *d, int x, int y, int w, int h, int ro
     }
 }
 
+/*
+ * True color into the row buffer. The panel takes RGB565 high byte first, so
+ * a pixel's first byte in memory is RRRRRGGG and its second GGGBBBBB: as a
+ * little-endian uint16_t, (r & 0xF8) | (g >> 5) | (g << 11 & 0xE000) |
+ * (b << 5 & 0x1F00) -- the same as rgb_to_565(), without the call.
+ */
+static inline uint16_t rgb565(uint32_t r, uint32_t g, uint32_t b)
+{
+    return (uint16_t)((r & 0xF8) | (g >> 5) | ((g << 11) & 0xE000) | ((b << 5) & 0x1F00));
+}
+
+/* The same from a 0x00RRGGBB pixel, by shifts of the whole word: the four
+ * fields the vector loop below computes, lane by lane. */
+static inline uint16_t xrgb565(uint32_t v)
+{
+    return (uint16_t)(((v >> 16) & 0xF8) | ((v >> 13) & 0x07) | ((v << 3) & 0xE000) | ((v << 5) & 0x1F00));
+}
+
+/* The masks of those four fields, a 32-bit lane each, for q4..q7. */
+static const uint32_t s_xrgb_masks[4][4] __attribute__((aligned(16))) = {
+    {0xF8, 0xF8, 0xF8, 0xF8},
+    {0x07, 0x07, 0x07, 0x07},
+    {0xE000, 0xE000, 0xE000, 0xE000},
+    {0x1F00, 0x1F00, 0x1F00, 0x1F00},
+};
+
+static bool s_pie; /* the vector loop passed its self-test (display_hal_init) */
+
+/*
+ * `blocks` times 8 pixels from `src` to `out`, both 16-byte aligned, with the
+ * ESP32-S3's vector unit (PIE): two 128-bit loads bring 8 pixels, a pixel a
+ * 32-bit lane; each lane becomes its RGB565 value in its low half by the
+ * four shift-and-mask fields of xrgb565() (ee.vsl.32 / ee.vsr.32 shift every
+ * lane by SAR); ee.vunzip.16 then gathers the 8 low halves, in order, into
+ * one register, stored as one 128-bit write. One asm statement: the compiler
+ * knows nothing of the q registers.
+ */
+static void pie_xrgb565(uint16_t *out, const uint32_t *src, uint32_t blocks)
+{
+    const uint32_t *m = &s_xrgb_masks[0][0];
+    __asm__ volatile(
+        "ee.vld.128.ip   q4, %[m], 16\n"
+        "ee.vld.128.ip   q5, %[m], 16\n"
+        "ee.vld.128.ip   q6, %[m], 16\n"
+        "ee.vld.128.ip   q7, %[m], 16\n"
+        "1:\n"
+        "ee.vld.128.ip   q0, %[src], 16\n" /* pixels 0-3 */
+        "ee.vld.128.ip   q1, %[src], 16\n" /* pixels 4-7 */
+        /* q2 = pixels 0-3 converted, q3 a field at a time */
+        "ssai            16\n"
+        "ee.vsr.32       q2, q0\n"
+        "ee.andq         q2, q2, q4\n"         /* v >> 16 & 0xF8 */
+        "ssai            13\n"
+        "ee.vsr.32       q3, q0\n"
+        "ee.andq         q3, q3, q5\n"         /* v >> 13 & 0x07 */
+        "ee.orq          q2, q2, q3\n"
+        "ssai            3\n"
+        "ee.vsl.32       q3, q0\n"
+        "ee.andq         q3, q3, q6\n"         /* v << 3 & 0xE000 */
+        "ee.orq          q2, q2, q3\n"
+        "ssai            5\n"
+        "ee.vsl.32       q3, q0\n"
+        "ee.andq         q3, q3, q7\n"         /* v << 5 & 0x1F00 */
+        "ee.orq          q2, q2, q3\n"
+        /* q0 = pixels 4-7 converted */
+        "ssai            16\n"
+        "ee.vsr.32       q0, q1\n"
+        "ee.andq         q0, q0, q4\n"
+        "ssai            13\n"
+        "ee.vsr.32       q3, q1\n"
+        "ee.andq         q3, q3, q5\n"
+        "ee.orq          q0, q0, q3\n"
+        "ssai            3\n"
+        "ee.vsl.32       q3, q1\n"
+        "ee.andq         q3, q3, q6\n"
+        "ee.orq          q0, q0, q3\n"
+        "ssai            5\n"
+        "ee.vsl.32       q3, q1\n"
+        "ee.andq         q3, q3, q7\n"
+        "ee.orq          q0, q0, q3\n"
+        /* the low halves of q2, then of q0: pixels 0-7 as RGB565 */
+        "ee.vunzip.16    q2, q0\n"
+        "ee.vst.128.ip   q2, %[out], 16\n"
+        "addi            %[n], %[n], -1\n"
+        "bnez            %[n], 1b\n"
+        : [out] "+r"(out), [src] "+r"(src), [n] "+r"(blocks), [m] "+r"(m)
+        :
+        : "memory");
+}
+
+/* n pixels 0x00RRGGBB from `src` to RGB565 at `out`: one at a time until
+ * `out` is 16-byte aligned, then 8 at a time with the vector unit if `src`
+ * is aligned there too, the rest one at a time. */
+static void conv_xrgb(uint16_t *out, const uint32_t *src, int n)
+{
+    for (; n > 0 && ((uintptr_t)out & 15); n--) {
+        *out++ = xrgb565(*src++);
+    }
+    if (s_pie && n >= 8 && !((uintptr_t)src & 15)) {
+        uint32_t blocks = (uint32_t)n / 8;
+        pie_xrgb565(out, src, blocks);
+        out += blocks * 8;
+        src += blocks * 8;
+        n -= (int)blocks * 8;
+    }
+    for (; n > 0; n--) {
+        *out++ = xrgb565(*src++);
+    }
+}
+
+/* The on-screen part of rect (x, y, w, h): columns [c0, c1) of it, rows
+ * [y0, y1) of the display. False if none. */
+static bool clip(const macjr_hal_display_t *d, int x, int y, int w, int h, int *c0, int *c1, int *y0, int *y1)
+{
+    *c0 = x < 0 ? -x : 0;
+    *c1 = x + w > d->width_px ? d->width_px - x : w;
+    *y0 = y < 0 ? 0 : y;
+    *y1 = y + h > d->height_px ? d->height_px : y + h;
+    return *c0 < *c1 && *y0 < *y1;
+}
+
 /* Convert packed RGB888 pixels into RGB565 in the row buffer. */
 static void rgb_band(macjr_hal_display_t *d, int x, int y, int w, int h, const uint8_t *rgb)
 {
-    if (!ensure_row(d, x, y, w, h)) {
+    int c0, c1, y0, y1;
+    if (!clip(d, x, y, w, h, &c0, &c1, &y0, &y1) || !ensure_row(d, x, y, w, h)) {
         return;
     }
-    for (int row = 0; row < h; row++) {
-        int yy = y + row;
-        if (yy < 0 || yy >= d->height_px) {
-            continue;
+    for (int yy = y0; yy < y1; yy++) {
+        const uint8_t *src = rgb + ((size_t)(yy - y) * w + c0) * 3;
+        uint16_t *out = &s_row_buf[(size_t)(yy - s_row_y0) * (size_t)d->width_px + x + c0];
+        for (int n = c1 - c0; n > 0; n--, src += 3) {
+            *out++ = rgb565(src[0], src[1], src[2]);
         }
-        const uint8_t *src = rgb + (size_t)row * w * 3;
-        uint16_t *out = &s_row_buf[(size_t)(yy - s_row_y0) * (size_t)d->width_px];
-        for (int col = 0; col < w; col++, src += 3) {
-            int xx = x + col;
-            if (xx < 0 || xx >= d->width_px) {
-                continue;
-            }
-            out[xx] = rgb_to_565(src[0], src[1], src[2]);
-        }
+    }
+}
+
+/* Convert 0x00RRGGBB pixels into RGB565 in the row buffer. */
+static void xrgb_band(macjr_hal_display_t *d, int x, int y, int w, int h, const uint32_t *px)
+{
+    int c0, c1, y0, y1;
+    if (!clip(d, x, y, w, h, &c0, &c1, &y0, &y1) || !ensure_row(d, x, y, w, h)) {
+        return;
+    }
+    for (int yy = y0; yy < y1; yy++) {
+        conv_xrgb(&s_row_buf[(size_t)(yy - s_row_y0) * (size_t)d->width_px + x + c0],
+                  px + (size_t)(yy - y) * w + c0, c1 - c0);
     }
 }
 
@@ -335,6 +462,37 @@ static void hal_blit_rgb888(macjr_hal_display_t *d, int x, int y, int w, int h, 
         int bh = h - done < ROW_BUF_CAP ? h - done : ROW_BUF_CAP;
         rgb_band(d, x, y + done, w, bh, rgb + (size_t)done * w * 3);
     }
+}
+
+static void hal_blit_xrgb8888(macjr_hal_display_t *d, int x, int y, int w, int h, const uint32_t *px)
+{
+    draw_begin();
+    for (int done = 0; done < h; done += ROW_BUF_CAP) {
+        int bh = h - done < ROW_BUF_CAP ? h - done : ROW_BUF_CAP;
+        xrgb_band(d, x, y + done, w, bh, px + (size_t)done * w);
+    }
+}
+
+/* Check the vector loop against xrgb565() on pixels that set every bit of
+ * every field (and the ignored top byte); on any difference the panel
+ * converts one pixel at a time, as it did before. */
+static bool pie_selftest(void)
+{
+    static uint32_t in[16] __attribute__((aligned(16)));
+    static uint16_t out[16] __attribute__((aligned(16)));
+    uint32_t v = 0x9E3779B9u;
+    for (int i = 0; i < 16; i++) {
+        in[i] = i < 2 ? (i ? 0xFFFFFFFFu : 0) : (v = v * 1664525u + 1013904223u);
+    }
+    pie_xrgb565(out, in, 2);
+    for (int i = 0; i < 16; i++) {
+        if (out[i] != xrgb565(in[i])) {
+            ESP_LOGE(TAG, "vector RGB565 conversion wrong at %d (%04x, not %04x): converting in C", i,
+                     out[i], xrgb565(in[i]));
+            return false;
+        }
+    }
+    return true;
 }
 
 /* A run of 8x16 glyphs, the console's way to draw text: the window is set up
@@ -408,12 +566,13 @@ macjr_hal_display_t *display_hal_init(void)
     xSemaphoreGive(s_draw_sem); /* starts free */
 
     size_t buf_size = (size_t)LCD_H_RES * ROW_BUF_CAP * sizeof(uint16_t);
-    s_bufs[0] = heap_caps_malloc(buf_size, MALLOC_CAP_DMA);
+    /* 16-byte aligned (each row too, 640 bytes): the vector unit's stores */
+    s_bufs[0] = heap_caps_aligned_alloc(16, buf_size, MALLOC_CAP_DMA);
     if (!s_bufs[0]) {
         ESP_LOGE(TAG, "failed to allocate row buffer");
         return NULL;
     }
-    s_bufs[1] = heap_caps_malloc(buf_size, MALLOC_CAP_DMA);
+    s_bufs[1] = heap_caps_aligned_alloc(16, buf_size, MALLOC_CAP_DMA);
     if (!s_bufs[1]) {
         ESP_LOGW(TAG, "no room for a second row buffer, drawing and sending in turn");
         s_bufs[1] = s_bufs[0];
@@ -432,6 +591,8 @@ macjr_hal_display_t *display_hal_init(void)
     s_hal.fill_rect = hal_fill_rect;
     s_hal.blit_1bpp_mask = hal_blit_1bpp;
     s_hal.blit_rgb888 = hal_blit_rgb888;
+    s_hal.blit_xrgb8888 = hal_blit_xrgb8888;
+    s_pie = pie_selftest();
     s_hal.blit_glyphs = hal_blit_glyphs;
     s_hal.read_rgb888 = s_shadow ? hal_read_rgb888 : NULL;
     return &s_hal;

@@ -53,6 +53,16 @@ struct macjr_hal_display {
    * panel still shows what it drew last. A HAL that doesn't count leaves it
    * at 0: the console then redraws every row written to. */
   uint32_t frames;
+
+  /* Optional: draw a w x h true-color image of 32-bit pixels 0x00RRGGBB
+   * (the top byte is ignored), rows packed (w pixels each). Cheaper than
+   * blit_rgb888 where the pixels must be converted: the panel converts them
+   * with the ESP32-S3's vector unit, 8 at a time, wherever a row's pixels
+   * and their place in the panel's buffer are both 16-byte aligned (an
+   * aligned buffer drawn at an x that is a multiple of 8). NULL if the
+   * display can't do it. (Last in the struct: added later, so older
+   * programs' layout of the fields above stays the same.) */
+  void (*blit_xrgb8888)(macjr_hal_display_t *d, int x, int y, int w, int h, const uint32_t *px);
 };
 
 #endif
