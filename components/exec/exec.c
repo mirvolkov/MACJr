@@ -1446,6 +1446,7 @@ static void finish(proc_t *p) {
   run_atexit(p); /* while its code is still loaded */
   threads_end(p); /* the tasks it left: they run its code too */
   fds_close_all(p);
+  exec_pty_release(p->pid); /* its children have ended: nothing runs on them */
   if (p->std >= 0) {
     close(p->std);
     p->std = -1;
@@ -1692,6 +1693,47 @@ void exec_term_remove(macjr_tty_t *tty) {
   }
 }
 
+void exec_term_kill(macjr_tty_t *tty) {
+  if (!s_lock || !tty) {
+    return;
+  }
+  lock();
+  int t = term_of(tty);
+  unlock();
+  if (t == TERM_BOARD) {
+    return;
+  }
+  for (int tries = 0; tries < EXEC_MAX_PROCS; tries++) {
+    lock();
+    int pid = 0;
+    for (int i = 0; i < EXEC_MAX_PROCS && !pid; i++) {
+      if (s_procs[i].state == P_RUN && s_procs[i].term == t) {
+        pid = s_procs[i].pid;
+      }
+    }
+    unlock();
+    if (!pid || exec_kill(pid) != ESP_OK) { /* returns once they are gone */
+      break;
+    }
+  }
+  proc_t *me = current();
+  int mine = me ? me->pid : EXEC_PID_KERNEL;
+  for (int tries = 0; tries < EXEC_MAX_PROCS; tries++) {
+    lock();
+    int pid = 0;
+    for (int i = 0; i < EXEC_MAX_PROCS && !pid; i++) {
+      if (s_procs[i].state == P_ENDED && s_procs[i].term == t && s_procs[i].ppid == mine) {
+        pid = s_procs[i].pid;
+      }
+    }
+    unlock();
+    int st;
+    if (!pid || exec_wait(pid, &st) != ESP_OK) {
+      break;
+    }
+  }
+}
+
 int exec_term_interrupt(macjr_tty_t *tty, int keep) {
   if (!s_lock) {
     return 0;
@@ -1820,7 +1862,10 @@ static esp_err_t spawn(macjr_tty_t *tty, const char *path, macjr_main_t entry, i
   for (int i = 0; i < MAX_KBD_FDS; i++) {
     p->kbd_fds[i] = -1;
   }
-  p->term = parent ? parent->term : term_of(tty);
+  /* its terminal: the one of the tty it is given (a pty's, sys_pty_spawn()),
+   * else its parent's, else the board's */
+  int tty_term = term_of(tty);
+  p->term = tty_term != TERM_BOARD ? tty_term : parent ? parent->term : TERM_BOARD;
   for (int i = 0; i < MAX_FDS; i++) {
     p->fds[i] = -1;
   }

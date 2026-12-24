@@ -34,6 +34,11 @@ macjr_tty_t *exec_tty(void);
  * Call it holding no lock, no turn. Does nothing in the kernel. */
 void exec_sig_point(void);
 
+/* Kill every process running on the terminal of `tty` (a pty's) and its
+ * children, wait until they are gone, and reap the ones that were the
+ * caller's children. Nothing if `tty` has no terminal of its own. */
+void exec_term_kill(macjr_tty_t *tty);
+
 /* Free the hardware the program left taken (exec_hw.c). */
 void exec_hw_release(void);
 

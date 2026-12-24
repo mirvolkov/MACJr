@@ -5,6 +5,7 @@
  */
 #pragma once
 
+#include "tty/hal_blit.h"
 #include "tty/hal_display.h"
 #include "tty/termios.h"
 #include "tty/vc.h"
@@ -37,6 +38,7 @@ typedef struct {
 
 struct macjr_tty {
   macjr_hal_display_t *hal;
+  macjr_blit_shown_t shown; /* what its display shows, as it drew it (hal_blit.h) */
   struct macjr_termios term;
   struct macjr_winsize ws;
 

@@ -17,6 +17,7 @@ idf_component_register(
     "tty/src/window.c"
     "tty/src/hal_blit.c"
     "tty/src/font_builtin.c"
+    "tty/src/font_6x12.c"
   INCLUDE_DIRS "." "tty/include"
   REQUIRES freertos esp_lcd driver
 )

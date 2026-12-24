@@ -2,7 +2,7 @@
 # keyboard input chip. Component name (derived from this directory) is
 # "keyboard".
 idf_component_register(
-  SRCS "keyboard.c"
+  SRCS "keyboard.c" "mouse.c"
   INCLUDE_DIRS "."
-  REQUIRES esp_driver_i2c freertos vfs i2c_bus devfs
+  REQUIRES esp_driver_i2c freertos vfs i2c_bus devfs esp_timer
 )

@@ -110,6 +110,10 @@ const struct esp_elfsym g_exec_exports[] = {
   ESP_ELFSYM_EXPORT(sys_procs),
   ESP_ELFSYM_EXPORT(sys_onstate),
   EXEC_EXPORT_AS(sys_params, exec_params),
+  ESP_ELFSYM_EXPORT(sys_pty_open),
+  ESP_ELFSYM_EXPORT(sys_pty_spawn),
+  ESP_ELFSYM_EXPORT(sys_pty_key),
+  ESP_ELFSYM_EXPORT(sys_pty_close),
 
   /* tty (tty/tty.h) */
   ESP_ELFSYM_EXPORT(macjr_tty_write),
@@ -118,6 +122,7 @@ const struct esp_elfsym g_exec_exports[] = {
   ESP_ELFSYM_EXPORT(macjr_tty_vc),
   ESP_ELFSYM_EXPORT(macjr_font_builtin_8x16),
   ESP_ELFSYM_EXPORT(macjr_tty_display),
+  ESP_ELFSYM_EXPORT(macjr_tty_front),
   ESP_ELFSYM_EXPORT(macjr_display_flush),
   ESP_ELFSYM_EXPORT(macjr_tty_list_init),
   ESP_ELFSYM_EXPORT(macjr_tty_list_set_count),
@@ -128,6 +133,12 @@ const struct esp_elfsym g_exec_exports[] = {
   ESP_ELFSYM_EXPORT(macjr_tty_window_center),
   ESP_ELFSYM_EXPORT(macjr_tty_window_draw),
   ESP_ELFSYM_EXPORT(macjr_tty_window_text),
+
+  /* input: the pointer, keys typed for the board (keyboard.h) */
+  ESP_ELFSYM_EXPORT(mouse_post),
+  ESP_ELFSYM_EXPORT(mouse_get),
+  ESP_ELFSYM_EXPORT(mouse_flush),
+  ESP_ELFSYM_EXPORT(keyboard_inject),
 
   /* system monitor */
   EXEC_EXPORT_AS(monitor_is_open, exec_monitor_is_open), /* false on a remote terminal */
@@ -188,6 +199,7 @@ const struct esp_elfsym g_exec_exports[] = {
   ESP_ELFSYM_EXPORT(net_wifi_connect),
   ESP_ELFSYM_EXPORT(net_wifi_disconnect),
   ESP_ELFSYM_EXPORT(net_wifi_status),
+  ESP_ELFSYM_EXPORT(net_wifi_rssi),
   ESP_ELFSYM_EXPORT(net_ntp_sync),
   ESP_ELFSYM_EXPORT(net_wifi_mac),
   ESP_ELFSYM_EXPORT(net_sniff_start),
@@ -202,6 +214,7 @@ const struct esp_elfsym g_exec_exports[] = {
   ESP_ELFSYM_EXPORT(sdr_gen_set_freq),
   ESP_ELFSYM_EXPORT(sdr_gen_enable),
   EXEC_EXPORT_AS(sdcard_open_raw, exec_sdcard_open_raw),
+  ESP_ELFSYM_EXPORT(sdcard_is_hidden), /* the shell's (EXPLORER) Explorer window leaves them out, as the navigator */
   ESP_ELFSYM_EXPORT(usbdev_start),
   ESP_ELFSYM_EXPORT(usbdev_msc_set_card),
   ESP_ELFSYM_EXPORT(usbdev_msc_status),

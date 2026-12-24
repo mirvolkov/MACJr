@@ -62,7 +62,11 @@ typedef int (*macjr_main_t)(int argc, char *argv[], macjr_tty_t *tty);
  *
  * and gets a stack of that many bytes in PSRAM (a little slower, at most
  * MACJR_STACK_MAX). The firmware reads the size from the ELF file before
- * it starts the program: it is the exported constant macjr_stack_size. */
+ * it starts the program: it is the exported constant macjr_stack_size.
+ * Such a program stays off the board's flash: /bin is read and written
+ * with the cache off, when PSRAM -- its stack -- can't be reached, so it
+ * neither opens files in /bin nor starts programs (sys_spawn(),
+ * sys_pty_spawn() load them from there in the caller's task). */
 #define MACJR_STACK_MAX (512 * 1024)
 #define MACJR_STACK(bytes) \
   __attribute__((visibility("default"))) const unsigned macjr_stack_size = (bytes)
@@ -147,7 +151,7 @@ void sys_exit(int status) __attribute__((noreturn));
  * picolibc keeps per task, is reached through __errno(): compile with
  * -D__PICOLIBC_ERRNO_FUNCTION=__errno (apps/Makefile does for HOMEKIT). */
 
-/* Processes. A program runs as a process; it may start others, up to 8
+/* Processes. A program runs as a process; it may start others, up to 12
  * processes in all (the board's and the SSH sessions'). PIDs: the firmware's (the kernel, PID 0) children are
  * 1, 2, 3...; the children of process P are P * 10 + 1, P * 10 + 2...
  * (11, 12, 111). The newest process running on a terminal (not counting
@@ -158,7 +162,7 @@ void sys_exit(int status) __attribute__((noreturn));
 
 /* Start the program at `path` with argc/argv (copied; 0/NULL: argv[0] =
  * its file name). Returns its PID; -ENOENT (no file), -ENOEXEC (not a
- * program), -ENOMEM, -EAGAIN (8 processes already). */
+ * program), -ENOMEM, -EAGAIN (12 processes already). */
 int sys_spawn(const char *path, int argc, char *argv[]);
 
 /* Wait until child `pid` ends; its exit code goes to `*status` (if not
@@ -263,6 +267,37 @@ int sys_pipe(int fds[2]);
  * -EMFILE / -ENFILE as sys_pipe(). The pipe lasts until every
  * descriptor of it is closed. */
 int sys_dup(int fd);
+
+/* Pseudo-terminals: a console for a program the caller shows itself, as a
+ * graphic shell's window shows the program in it (apps/explorer). A pty is a
+ * tty on `display` -- the caller's: a window, its functions drawing into
+ * the window's pixels (they run in the task of the program drawing) --
+ * with glyph_w x glyph_h cells (8x16, the panel's font, or 6x12; another
+ * size shows the 8x16 glyphs centered), as many as the display holds, and
+ * a terminal of its own: a program spawned on it draws there as it would
+ * on the panel (macjr_tty_display() is `display`, for the agreed graphic
+ * programs too) and reads the keys the caller puts to it (its children
+ * too, as on any terminal). `display` must stay valid until the pty is
+ * closed (which ends the program first).
+ *
+ * Opens a pty: NULL if there is no room (no memory, or every terminal or
+ * key source taken: the USB shell, SSH and ptys share EXEC's 7). */
+typedef struct sys_pty sys_pty_t;
+sys_pty_t *sys_pty_open(macjr_hal_display_t *display, int glyph_w, int glyph_h);
+
+/* Start the program at `path` on the pty, as sys_spawn() does (it is the
+ * caller's child: sys_waitpid() tells when it ends), but on the pty's
+ * terminal: its screen is the pty's display, its keys sys_pty_key()'s.
+ * Its PID, or -errno as sys_spawn(); -EBUSY if one already runs there. */
+int sys_pty_spawn(sys_pty_t *pty, const char *path, int argc, char *argv[]);
+
+/* Type key `code` for the program on the pty (key codes as sys_getkey()
+ * gives them: ASCII, the MK-52 keys, SYS_KEY_ENTER, SYS_KEY_ESC). */
+void sys_pty_key(sys_pty_t *pty, int code);
+
+/* Kill what runs on the pty (and reap it: no sys_wait() needed), then
+ * free it. A process's ptys are closed for it when it ends. */
+void sys_pty_close(sys_pty_t *pty);
 
 #ifdef __cplusplus
 }

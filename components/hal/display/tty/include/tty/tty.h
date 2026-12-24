@@ -74,6 +74,13 @@ macjr_tty_t *macjr_tty_set_front(macjr_tty_t *tty);
 #define MACJR_TTY_BADGE_MAX 14
 void macjr_tty_set_badge(const char *label, uint8_t fg);
 
+/* The tty shown on the display: the one macjr_tty_set_front() chose last, or
+ * NULL if none was chosen (then every tty draws). A program that draws on the
+ * HAL itself (a graphic shell) owns the panel while this is its own tty or
+ * NULL; when the monitor or a notice takes the front and gives it back, the
+ * panel shows the tty's cells, and the program draws its picture again. */
+macjr_tty_t *macjr_tty_front(void);
+
 /* Copy of the whole console (cells, cursor, colors) for overlays such as the
  * system monitor: save it, draw something else, then restore it. */
 typedef struct macjr_tty_screen macjr_tty_screen_t;
@@ -99,8 +106,9 @@ static inline int macjr_tty_cols(macjr_tty_t *tty) {
 static inline int macjr_tty_rows(macjr_tty_t *tty) {
   return macjr_tty_winsize(tty)->ws_row;
 }
-/* The display the tty draws on. Only for apps agreed to draw graphics
- * (the PNG viewer); console apps stay with the tty. */
+/* The display the tty draws on (a stream tty has none). Only for apps
+ * agreed to draw graphics (the PNG viewer); console apps stay with the
+ * tty. */
 macjr_hal_display_t *macjr_tty_display(macjr_tty_t *tty);
 
 /* App header bar character: CP866 double horizontal line. */

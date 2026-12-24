@@ -21,9 +21,11 @@
  * A key sent on press (not В↑, not a chord key) and held for
  * KBD_REPEAT_DELAY_MS is sent again every KBD_REPEAT_PERIOD_MS until it is
  * released or another key goes down.
- * A key going down again within KBD_RELEASE_LOCKOUT_MS of its release is
- * contact bounce: it stays up until the lockout ends (a chord key like F
- * is sent on release, so each bounce would be one more key and beep).
+ * A key is up only after reading up for KBD_RELEASE_MS on end: shorter
+ * gaps are contact bounce, while it is held or as it goes up, and the key
+ * stays down through them. Taken as release + press, a bounce would send
+ * F (sent on release) once more, or bring a chord's partner back as a key
+ * of its own (F + В↑, then В↑).
  * Two keys are always read correctly; the matrix has no diodes, so three
  * keys on the corners of a rectangle would show a fourth (ghosting).
  * Every open() gets its own queue, so all
@@ -84,14 +86,14 @@ static const char *TAG = "keyboard";
 #define KBD_REPEAT_PERIOD_MS 100
 /* A key that went up and reads down again sooner than this is bouncing:
  * the press is not taken until the lockout is over. */
-#define KBD_RELEASE_LOCKOUT_MS 30
+#define KBD_RELEASE_MS  30     /* a key reads up this long before it is up */
 
 /* Simultaneous open() of /dev/kbrd. While a program runs the firmware
  * holds 4 (key beep, monitor, exec's kill watch and sys_getkey() queue). */
-#define KBD_MAX_READERS 16
+#define KBD_MAX_READERS 24
 #define KBD_QUEUE_BYTES 32     /* per reader; keys are dropped when full */
 #define KBD_QUEUE_REMOTE 1024  /* a remote source's reader: a terminal sends bursts (a paste) */
-#define KBD_MAX_SELECTS 4      /* select() calls waiting at the same time */
+#define KBD_MAX_SELECTS 8      /* select() calls waiting at the same time */
 #define KBD_RAW_CX      140    /* matrix code of Cx, published as KEY_ESC */
 
 typedef struct {
@@ -518,7 +520,7 @@ static void scan_task(void *arg)
     uint8_t repeat_out = 0; /* what it sends: the key's code or its letter */
     TickType_t repeat_at = 0;
     uint16_t raw[KBD_ROWS], prev_raw[KBD_ROWS] = { 0 };
-    TickType_t up_at[KBD_ROWS][KBD_COLS] = { 0 }; /* when each key last went up */
+    TickType_t up_since[KBD_ROWS][KBD_COLS] = { 0 }; /* a down key reading up: since when, 0 if not */
     TickType_t last_wake = xTaskGetTickCount();
     for (;;) {
         vTaskDelayUntil(&last_wake, KBD_SCAN_TICKS);
@@ -530,15 +532,25 @@ static void scan_task(void *arg)
             /* Debounce: accept a row only after two identical scans. */
             uint16_t changed = (raw[r] == prev_raw[r]) ? (raw[r] ^ s_stable[r]) : 0;
             prev_raw[r] = raw[r];
+            TickType_t now = xTaskGetTickCount();
             for (int c = 0; c < KBD_COLS; c++) {
+                if ((raw[r] & s_stable[r]) & (1u << c)) {
+                    up_since[r][c] = 0; /* down again: what read up was bounce */
+                }
                 if (!(changed & (1u << c))) {
                     continue;
                 }
-                if (raw[r] & (1u << c)) {
-                    if (xTaskGetTickCount() - up_at[r][c] < pdMS_TO_TICKS(KBD_RELEASE_LOCKOUT_MS)) {
-                        changed &= ~(1u << c); /* bounce: still up */
+                if (!(raw[r] & (1u << c))) { /* a down key reads up: up once it stays so */
+                    if (!up_since[r][c]) {
+                        up_since[r][c] = now ? now : 1;
+                    }
+                    if (now - up_since[r][c] < pdMS_TO_TICKS(KBD_RELEASE_MS)) {
+                        changed &= ~(1u << c);
                         continue;
                     }
+                    up_since[r][c] = 0;
+                }
+                if (raw[r] & (1u << c)) {
                     ESP_LOGD(TAG, "key %u (pin %d x pin %d)", s_keycode[r][c],
                              s_rows[r].kbd_pin, s_cols[c].kbd_pin);
                     uint8_t code = s_keycode[r][c];
@@ -547,7 +559,6 @@ static void scan_task(void *arg)
                     repeat = repeat_out && key_repeats(repeat_out) ? code : 0;
                     repeat_at = xTaskGetTickCount() + pdMS_TO_TICKS(KBD_REPEAT_DELAY_MS);
                 } else {
-                    up_at[r][c] = xTaskGetTickCount();
                     /* K up ends a repeating letter too */
                     if (s_keycode[r][c] == repeat || (s_keycode[r][c] == KEY_MK_K && alpha)) {
                         repeat = 0;

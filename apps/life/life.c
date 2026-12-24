@@ -11,7 +11,8 @@
  * Each generation is packed into the HAL's 1-bpp mask and blitted in a single
  * call -- the panel maps bit=1 to the live colour, so no RGB buffer is needed.
  * Draws on the display HAL directly (like the PNG viewer and the SDR
- * spectrogram), not through the tty.
+ * spectrogram), not through the tty. On a smaller display (a window of
+ * EXPLORER) the grid stays 320x240 and the middle of it shows.
  *
  *   args     a rule flag (see above) and/or a seed sparseness s: a 2^-s live
  *            fraction (1..6; each rule has its own default). In any order;
@@ -80,6 +81,9 @@ static const named_rule_t RULES[] = {
 #define RULE_COUNT ((int)(sizeof(RULES) / sizeof(RULES[0])))
 
 static uint8_t *s_mask;          /* GH * ROW_BYTES */
+static int s_vw, s_vh;           /* the part of the grid shown: the display's size, at most the grid's */
+static int s_gx, s_gy;           /* its top left in the grid (gx a multiple of 8: whole mask bytes) */
+static int s_dx, s_dy;           /* and on the display */
 static uint8_t  s_rev[256];      /* bit-reverse of a byte */
 
 static void rev_init(void) {
@@ -138,7 +142,8 @@ static void pack(const uint32_t *g) {
 
 static void draw(macjr_hal_display_t *d, const uint32_t *g) {
     pack(g);
-    d->blit_1bpp_mask(d, 0, 0, GW, GH, ROW_BYTES, s_mask, FG_RGB, BG_RGB);
+    d->blit_1bpp_mask(d, s_dx, s_dy, s_vw, s_vh, ROW_BYTES, s_mask + (size_t)s_gy * ROW_BYTES + s_gx / 8,
+                      FG_RGB, BG_RGB);
     if (d->end_frame) {
         d->end_frame(d);
     }
@@ -158,10 +163,17 @@ int main(int argc, char *argv[], macjr_tty_t *tty) {
     if (!d || !d->blit_1bpp_mask) {
         return 1;
     }
-    if (d->width_px < GW || d->height_px < GH) { /* the engine's grid is fixed */
-        printf("LIFE needs a %dx%d display\n", GW, GH);
+    /* the engine's grid is fixed: a smaller display shows its middle */
+    s_vw = d->width_px < GW ? d->width_px & ~7 : GW;
+    s_vh = d->height_px < GH ? d->height_px : GH;
+    if (s_vw < 8 || s_vh < 1) {
+        printf("LIFE: display too small\n");
         return 1;
     }
+    s_gx = ((GW - s_vw) / 2) & ~7;
+    s_gy = (GH - s_vh) / 2;
+    s_dx = (d->width_px - s_vw) / 2;
+    s_dy = (d->height_px - s_vh) / 2;
 
     /* Parse args in any order: a "-flag" picks the rule, a number the density.
      * Rule defaults to Conway; sparseness to the chosen rule's def_sparse
@@ -212,7 +224,7 @@ int main(int argc, char *argv[], macjr_tty_t *tty) {
     int delay_ms = DELAY_DEF;
 
     if (d->fill_rect) {
-        d->fill_rect(d, 0, 0, GW, GH, BG_RGB);
+        d->fill_rect(d, 0, 0, d->width_px, d->height_px, BG_RGB);
     }
     draw(d, cur);
 

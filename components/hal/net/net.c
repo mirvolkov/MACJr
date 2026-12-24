@@ -447,6 +447,17 @@ void net_sniff_stop(void) {
   xSemaphoreGive(s_lock);
 }
 
+bool net_wifi_rssi(int8_t *rssi) {
+  wifi_ap_record_t ap;
+  if (!net_wifi_status(NULL, NULL) || esp_wifi_sta_get_ap_info(&ap) != ESP_OK) {
+    return false;
+  }
+  if (rssi) {
+    *rssi = ap.rssi;
+  }
+  return true;
+}
+
 bool net_wifi_status(char *ssid, char *ip) {
   if (!s_up || !s_events || !(xEventGroupGetBits(s_events) & BIT_GOT_IP)) {
     return false;

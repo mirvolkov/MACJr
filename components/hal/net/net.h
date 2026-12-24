@@ -65,6 +65,9 @@ void net_wifi_down(void);
 void net_wifi_mac(uint8_t mac[6]);
 
 bool net_wifi_status(char *ssid, char *ip);
+/* True while connected (as net_wifi_status()); then the signal of the
+ * network, in dBm, to `*rssi`. Doesn't bring Wi-Fi up. */
+bool net_wifi_rssi(int8_t *rssi);
 
 /* Set the system clock from the NTP server `server` (NULL or "":
  * NET_NTP_SERVER), waiting up to `timeout_ms` for its answer. Needs a

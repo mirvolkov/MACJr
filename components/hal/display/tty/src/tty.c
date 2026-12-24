@@ -99,6 +99,8 @@ void macjr_kbd_inject(macjr_tty_t *tty, const uint8_t *data, size_t len) {
 
 /* The tty on the display (NULL: all of them draw), and the lock that makes
  * "am I in front?" and the blit one step against macjr_tty_set_front().
+ * Only the ttys on the front one's display take turns: a tty on a display
+ * of its own (a graphic shell's window) always draws.
  * Lock order: a tty's vc_lock, then s_front_lock. */
 static macjr_tty_t *s_front;
 static SemaphoreHandle_t s_front_lock;
@@ -123,7 +125,8 @@ void macjr_display_flush(macjr_tty_t *tty) {
   }
   xSemaphoreTake(tty->vc_lock, portMAX_DELAY);
   xSemaphoreTake(s_front_lock, portMAX_DELAY);
-  if (!s_front || s_front == tty) {
+  bool panel = !s_front || s_front->hal == tty->hal; /* the badge is the panel's */
+  if (!s_front || s_front == tty || !panel) {
     if (tty->vc.cursor_r >= 0 && tty->vc.cursor_r < tty->vc.rows) {
       int cr = tty->vc.cursor_r;
       tty->row_dirty[cr >> 5] |= (1u << (cr & 31));
@@ -134,9 +137,9 @@ void macjr_display_flush(macjr_tty_t *tty) {
         .len = s_badge_len,
         .cells = s_badge,
     };
-    bool badge = s_badge_len > 0 && ov.col >= 0;
+    bool badge = panel && s_badge_len > 0 && ov.col >= 0;
     macjr_hal_blit_vc(tty->hal, &tty->vc, tty->row_dirty, tty->glyph_w, tty->glyph_h, tty->row_dirty_words,
-                      badge ? &ov : NULL);
+                      badge ? &ov : NULL, &tty->shown);
     for (int i = 0; i < tty->row_dirty_words; i++) {
       tty->row_dirty[i] = 0;
     }
@@ -184,6 +187,16 @@ macjr_tty_t *macjr_tty_set_front(macjr_tty_t *tty) {
   xSemaphoreGive(tty->vc_lock);
   macjr_display_flush(tty);
   return prev;
+}
+
+macjr_tty_t *macjr_tty_front(void) {
+  if (!s_front_lock) {
+    return NULL;
+  }
+  xSemaphoreTake(s_front_lock, portMAX_DELAY);
+  macjr_tty_t *front = s_front;
+  xSemaphoreGive(s_front_lock);
+  return front;
 }
 
 /* Allocate a tty of cols x rows cells drawn on `hal`, or sent to `sink`
@@ -355,6 +368,7 @@ void macjr_tty_destroy(macjr_tty_t *tty) {
   if (tty->vc_lock) {
     vSemaphoreDelete(tty->vc_lock);
   }
+  macjr_hal_blit_forget(&tty->shown);
   free(tty->row_dirty);
   free(tty->cell_storage);
   free(tty);

@@ -1,6 +1,5 @@
 OS:
 - unix-like src distribution model (compile, register, open by extension)
-- graphic UI 
 
 Extensions:
 - timer chip powered by battery

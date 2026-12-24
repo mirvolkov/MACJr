@@ -28,7 +28,7 @@
 #include "esp_vfs.h"
 #include "freertos/FreeRTOS.h"
 
-#define TTY_MAX_FDS 16 /* a process's 0..2 take one: EXEC_MAX_PROCS and what programs open */
+#define TTY_MAX_FDS 20 /* a process's 0..2 take one: EXEC_MAX_PROCS and what programs open */
 
 static const char *TAG = "ttydev";
 
