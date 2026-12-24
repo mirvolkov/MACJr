@@ -2,7 +2,7 @@
  * REMOTE.ELF -- the board's mouse and keys, worked from a shell: for a host
  * (a script over the USB shell, apps/tools/board.py) to drive EXPLORER (the
  * graphic shell) while there is no USB mouse or keyboard. The pointer events go to the mouse
- * queue (keyboard.h mouse_post()), the keys to the board's keyboard
+ * queue (mouse.h mouse_post()), the keys to the board's keyboard
  * (keyboard_inject()): whatever runs on the board's display gets them, as
  * if they were typed there.
  *
@@ -37,6 +37,7 @@
 
 #include "esp_heap_caps.h"
 #include "keyboard.h"
+#include "mouse.h"
 #include "macjr.h"
 #include "mbedtls/base64.h"
 

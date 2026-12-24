@@ -21,7 +21,7 @@
  * shell's while its tty is in front (macjr_tty_front()); when the monitor, the
  * F window or a notice has been on it, the picture is sent again whole.
  *
- * Mouse (keyboard.h mouse_get(): a USB mouse later, apps/remote now):
+ * Mouse (mouse.h mouse_get(): a USB mouse later, apps/remote now):
  *   click a window        bring it to the front, its program gets the keys
  *   drag a title bar      move the window
  *   _ / x in a title bar  minimize / close (the program is asked to quit with
@@ -63,6 +63,7 @@
 
 #include "esp_heap_caps.h"
 #include "keyboard.h"
+#include "mouse.h"
 #include "macjr.h"
 #include "monitor.h"
 #include "net.h"

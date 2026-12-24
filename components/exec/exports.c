@@ -59,6 +59,7 @@ extern long long __lshrdi3(long long, int);
 #include "freertos/task.h"
 #include "ir_rx.h"
 #include "keyboard.h"
+#include "mouse.h"
 #include "ir_tx.h"
 #include "uart_db9.h"
 #include "macjr.h"
@@ -134,7 +135,7 @@ const struct esp_elfsym g_exec_exports[] = {
   ESP_ELFSYM_EXPORT(macjr_tty_window_draw),
   ESP_ELFSYM_EXPORT(macjr_tty_window_text),
 
-  /* input: the pointer, keys typed for the board (keyboard.h) */
+  /* input: the pointer (mouse.h), keys typed for the board (keyboard.h) */
   ESP_ELFSYM_EXPORT(mouse_post),
   ESP_ELFSYM_EXPORT(mouse_get),
   ESP_ELFSYM_EXPORT(mouse_flush),

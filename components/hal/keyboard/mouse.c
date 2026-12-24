@@ -1,9 +1,9 @@
 /*
- * The pointer's event queue (keyboard.h): whoever moves the pointer posts,
+ * The pointer's event queue (mouse.h): whoever moves the pointer posts,
  * the program that draws it takes them in order. No device behind it yet;
  * a USB mouse (usbdev) is to post here as a USB keyboard injects keys.
  */
-#include "keyboard.h"
+#include "mouse.h"
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
