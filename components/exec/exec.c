@@ -1459,8 +1459,9 @@ static void finish(proc_t *p) {
   p->state = P_ENDED;
   lifecycle_update(); /* the one under it is active again */
   /* the last one, not counting a remote terminal's first process (its
-   * shell): those stay for the session and take nothing from the system */
-  bool last = true;
+   * shell, the system monitor): those take nothing from the system, so
+   * their own end gives nothing back either */
+  bool last = p->term == TERM_BOARD || p->ppid != EXEC_PID_KERNEL;
   for (int i = 0; i < EXEC_MAX_PROCS; i++) {
     const proc_t *q = &s_procs[i];
     if ((q->state == P_RUN || q->state == P_LOADING) && !(q->term != TERM_BOARD && q->ppid == EXEC_PID_KERNEL)) {

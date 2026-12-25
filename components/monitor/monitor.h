@@ -41,17 +41,35 @@ extern "C" {
 #define FIRMWARE_KEY KEY_MK_F_NEG
 
 /* Start the monitor task. `tty` is the programs' tty, `own` a second one
- * on the same display that only the monitor draws on. From then on
- * MONITOR_KEY, pressed at any time, brings `own` to the front with CPU
- * load per core, internal RAM and PSRAM usage, chip temperature, Wi-Fi,
- * SD card status and the process tree, as top shows them, refreshed
- * every second; pressing it again brings `tty`
+ * on the same display that only this task draws on. From then on
+ * MONITOR_KEY, pressed at any time, shows the monitor program
+ * (monitor_set_page()) over `tty`; pressing it again, or Cx, brings `tty`
  * back (macjr_tty_set_front). Programs keep writing to `tty` meanwhile.
- * The notice windows (screenshot, USB keyboard, Wi-Fi) show on `own` too,
+ * The notice windows (screenshot, USB keyboard, Wi-Fi) show on `own`,
  * over a copy of the screen, and so does the list of F + key chords while
  * F is held alone (0.15 s on, until F is let go or a key comes in). Call
  * after keyboard_init() and once both ttys exist. */
 esp_err_t monitor_start(macjr_tty_t *tty, macjr_tty_t *own);
+
+/* How MONITOR_KEY runs the monitor program (apps/monitor), as the firmware
+ * gives it (exec depends on this component, so it can't be called from
+ * here). All called from the monitor task: open() starts it on a tty of
+ * its own on the panel's display, put in `*tty`; running() is false once
+ * it has ended; key() types a key for it; close() ends it if it still
+ * runs and frees the tty (no longer in front by then). Without one
+ * MONITOR_KEY does nothing. */
+typedef struct {
+  esp_err_t (*open)(macjr_tty_t **tty);
+  bool (*running)(void);
+  void (*key)(uint8_t key);
+  void (*close)(void);
+} monitor_page_t;
+void monitor_set_page(const monitor_page_t *page);
+
+/* The chip's temperature; false if the sensor is unavailable. The driver
+ * allows one user, so it is the firmware's and the monitor programs (there
+ * may be several) ask here. */
+bool monitor_temperature(float *celsius);
 
 /* A screenshot in two steps, so that something can be shown on screen
  * between them without ending up in the picture. screenshot_grab() copies
@@ -95,20 +113,6 @@ typedef struct {
 typedef int (*monitor_fw_list_cb_t)(monitor_fw_t *out, int max);
 typedef esp_err_t (*monitor_fw_boot_cb_t)(int i);
 void monitor_set_firmware_cb(monitor_fw_list_cb_t list, monitor_fw_boot_cb_t boot);
-
-/* The processes for the page's tree, as the firmware lists them (it owns
- * the process table: exec): pid, parent pid (0 = the kernel), state ('R'
- * active, 'S' waiting for the keys, 'Z' ended, not reaped), run time so
- * far in microseconds (for the CPU column), name. The callback fills at
- * most `max` and returns how many. Without one the page shows no tree. */
-typedef struct {
-  int pid, ppid;
-  char state;
-  uint32_t runtime;
-  char name[16];
-} monitor_proc_t;
-typedef int (*monitor_procs_cb_t)(monitor_proc_t *out, int max);
-void monitor_set_procs_cb(monitor_procs_cb_t cb);
 
 #ifdef __cplusplus
 }

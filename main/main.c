@@ -3,7 +3,8 @@
  * receiver, ST7789 display), sets the time zone, and (when the user presses
  * F+БП) keeps the Wi-Fi network saved by the WIFI program joined in the
  * background (the clock is set by the NTPDATE program) -- the radio and
- * its buffers stay off until asked for. It starts the system monitor (keys F+K), then loops over the
+ * its buffers stay off until asked for. It starts the monitor task (the F + key chords; F+K shows
+ * /bin/monitor.elf over what runs), then loops over the
  * file navigator (components/boot) and the program picked there: an ELF
  * file from /bin (flash) or the SD card, loaded and run by components/exec, a .py script, run
  * by /bin/UPYTHON.ELF, or a .c source, compiled by /bin/CC.ELF (apps/: MK-52
@@ -212,7 +213,7 @@ static bool is_text(const char *path) {
   return false;
 }
 
-/* The monitor is a console of its own on the same display. */
+/* The monitor task's windows are a console of their own on the same display. */
 static void start_monitor(macjr_tty_t *tty, macjr_hal_display_t *display) {
   macjr_tty_t *own = macjr_tty_create(display, 8, 16);
   if (!own || monitor_start(tty, own) != ESP_OK) {
@@ -221,22 +222,49 @@ static void start_monitor(macjr_tty_t *tty, macjr_hal_display_t *display) {
   }
 }
 
-/* The process table (exec) as the monitor shows it. */
-static int monitor_procs(monitor_proc_t *out, int max) {
-  exec_proc_info_t info[EXEC_MAX_PROCS];
-  int n = exec_procs(info, EXEC_MAX_PROCS);
-  if (n > max) {
-    n = max;
-  }
-  for (int i = 0; i < n; i++) {
-    out[i].pid = info[i].pid;
-    out[i].ppid = info[i].ppid;
-    out[i].state = info[i].state;
-    out[i].runtime = info[i].runtime;
-    snprintf(out[i].name, sizeof(out[i].name), "%s", info[i].name);
-  }
-  return n;
+/* F+K: the system monitor program over the panel, on a pty of the panel's
+ * own display, so whatever runs on the board goes on under it. Called from
+ * the monitor task only. */
+#define MONITOR_PATH EXEC_BIN_DIR "/monitor.elf"
+
+static macjr_hal_display_t *s_display;
+static sys_pty_t *s_mon_pty;
+static int s_mon_pid;
+
+static void monitor_page_close(void) {
+  sys_pty_close(s_mon_pty); /* kills it if it still runs */
+  s_mon_pty = NULL;
 }
+
+static esp_err_t monitor_page_open(macjr_tty_t **tty) {
+  s_mon_pty = sys_pty_open(s_display, 8, 16);
+  if (!s_mon_pty) {
+    return ESP_ERR_NO_MEM;
+  }
+  s_mon_pid = sys_pty_spawn(s_mon_pty, MONITOR_PATH, 0, NULL);
+  if (s_mon_pid < 0) {
+    ESP_LOGW(TAG, "%s: error %d", MONITOR_PATH, s_mon_pid);
+    monitor_page_close();
+    return s_mon_pid == -ENOENT ? ESP_ERR_NOT_FOUND : s_mon_pid == -ENOMEM ? ESP_ERR_NO_MEM : ESP_FAIL;
+  }
+  *tty = exec_pty_tty(s_mon_pty);
+  return ESP_OK;
+}
+
+static bool monitor_page_running(void) {
+  return sys_waitpid(s_mon_pid, NULL, SYS_WNOHANG) == 0;
+}
+
+static void monitor_page_key(uint8_t key) {
+  sys_pty_key(s_mon_pty, key);
+}
+
+static const monitor_page_t s_monitor_page = {
+  .open = monitor_page_open,
+  .running = monitor_page_running,
+  .key = monitor_page_key,
+  .close = monitor_page_close,
+};
 
 void app_main(void) {
   if (sdcard_init() != ESP_OK) {
@@ -306,7 +334,8 @@ void app_main(void) {
   ota_from_card(tty); /* UPDATE/MACJR.BIN: install it and restart */
   start_monitor(tty, display);
   monitor_set_wifi_cb(wifi_toggle); /* F+БП toggles Wi-Fi, with a notice */
-  monitor_set_procs_cb(monitor_procs); /* the process tree on its page */
+  s_display = display;
+  monitor_set_page(&s_monitor_page); /* F+K: /bin/monitor.elf */
   monitor_set_firmware_cb(ota_firmwares, ota_boot_firmware); /* F+/-/: MacJr or SDR */
   ota_confirm(); /* up and able to update itself again: keep this firmware */
 

@@ -106,6 +106,10 @@ sys_pty_t *sys_pty_open(macjr_hal_display_t *display, int glyph_w, int glyph_h) 
   return p;
 }
 
+macjr_tty_t *exec_pty_tty(sys_pty_t *pty) {
+  return listed(pty) ? pty->tty : NULL;
+}
+
 int sys_pty_spawn(sys_pty_t *pty, const char *path, int argc, char *argv[]) {
   if (!listed(pty) || !path) {
     return -EINVAL;

@@ -6,8 +6,8 @@ Soviet *Elektronika MK-52* programmable calculator, using the calculator's
 own keyboard.
 
 The system is a text console of 40x15 characters on a 320x240 display.
-A small firmware holds the hardware drivers, the tty, a file navigator, a
-system monitor and a program loader. Everything else is a program: an ELF
+A small firmware holds the hardware drivers, the tty, a file navigator and a
+program loader. Everything else is a program: an ELF
 file on the SD card, started from the navigator. The final goal is a proper kernel, a set
 of libraries and a cross-compiler.
 

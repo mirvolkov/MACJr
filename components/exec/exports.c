@@ -144,6 +144,10 @@ const struct esp_elfsym g_exec_exports[] = {
   /* system monitor */
   EXEC_EXPORT_AS(monitor_is_open, exec_monitor_is_open), /* false on a remote terminal */
   ESP_ELFSYM_EXPORT(monitor_set_enabled),
+  ESP_ELFSYM_EXPORT(monitor_temperature),
+  ESP_ELFSYM_EXPORT(ulTaskGetIdleRunTimeCounterForCore), /* MONITOR's CPU load */
+  ESP_ELFSYM_EXPORT(heap_caps_get_total_size),
+  ESP_ELFSYM_EXPORT(sdcard_info),
 
   /* board HALs */
   ESP_ELFSYM_EXPORT(db_create),

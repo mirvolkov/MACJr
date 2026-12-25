@@ -31,8 +31,8 @@
  *
  * F and ↑↓ pressed together save a screenshot to SHOTS/ on the SD card.
  *
- * The system monitor (F and K together) is a console of its own: while it
- * is open the display shows its tty, and the program's tty goes on taking
+ * The system monitor (F and K together) is a program too (apps/monitor),
+ * then on a console of its own: while it is open the display shows its tty, and the program's tty goes on taking
  * output in the background, shown again when the monitor closes. The keys
  * are the monitor's meanwhile: sys_getkey() waits until it closes.
  *
@@ -281,7 +281,7 @@ int sys_dup(int fd);
  * closed (which ends the program first).
  *
  * Opens a pty: NULL if there is no room (no memory, or every terminal or
- * key source taken: the USB shell, SSH and ptys share EXEC's 7). */
+ * key source taken: the USB shell, SSH and ptys share EXEC's 8). */
 typedef struct sys_pty sys_pty_t;
 sys_pty_t *sys_pty_open(macjr_hal_display_t *display, int glyph_w, int glyph_h);
 

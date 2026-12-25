@@ -1,54 +1,44 @@
 /*
- * System monitor: a task that sits on /dev/kbrd waiting for MONITOR_KEY.
- * It is a console app with a tty of its own, a second console on the
- * display: MONITOR_KEY brings that tty to the front with a live status
- * page, the next one puts the program's tty back. The program goes on
- * writing to its tty meanwhile, in the background, so what it shows is up
- * to date when it comes back. The monitor only talks to its tty.
+ * The board's system keys: a task that sits on /dev/kbrd waiting for the
+ * F + key chords. MONITOR_KEY shows the system monitor over whatever runs:
+ * the page itself is a program, /bin/monitor.elf (apps/monitor), started
+ * on a tty of its own on the panel (monitor_set_page(): main.c gives it a
+ * pty), which comes to the front; the next MONITOR_KEY, or the program's
+ * end, puts the programs' tty back. The program under it goes on writing
+ * to its tty meanwhile, in the background, so what it shows is up to date
+ * when it comes back. This task types the keys for the page.
  *
- * CPU load comes from FreeRTOS run-time stats: the share of wall time each
- * core's idle task did NOT run since the previous refresh (both counters
- * are esp_timer microseconds, so 32-bit wrap-around cancels out in deltas).
+ * The windows (a screenshot's outcome, Wi-Fi, the firmware selector, the F
+ * + key list) are drawn here, on a tty of this task's own, over a copy of
+ * the screen that was shown.
  *
  * Pressing F puts up a window with the F + key chords over the screen
  * at once, until F is let go or a key comes in.
  *
  * FIRMWARE_KEY puts up the firmware selector: MacJr or SDR, each in its
  * own flash slot; choosing one restarts the board into it.
- *
- * Every line fits a 40-column screen; the page takes the tty's size.
  */
-#include "esp_attr.h"
 #include "monitor.h"
 
 #include <errno.h>
 #include <fcntl.h>
-#include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
-#include <time.h>
 #include <unistd.h>
 
 #include "driver/temperature_sensor.h"
-#include "esp_heap_caps.h"
 #include "esp_log.h"
-#include "esp_psram.h"
-#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "keyboard.h"
-#include "net.h"
-#include "sdcard.h"
-#include "tty/list.h"
 #include "tty/window.h"
 #include "usbdev.h"
 
 #if !CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS
-#error "monitor needs CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS for CPU load"
+#error "apps/monitor needs CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS for CPU load"
 #endif
 
-#define REFRESH_MS 1000
-#define POLL_MS 50       /* key polling while the monitor is shown */
+#define POLL_MS 50      /* key polling while the monitor is shown */
 #define TASK_STACK 6144 /* screenshots encode a PNG here */
 #define TASK_PRIO 3
 
@@ -62,380 +52,71 @@ static const char *TAG = "monitor";
 static void take_screenshot(void);
 
 static macjr_tty_t *s_tty;  /* the programs' tty: screenshots of the display */
-static macjr_tty_t *s_mon;  /* the monitor's own */
+static macjr_tty_t *s_mon;  /* this task's own: the windows */
+static macjr_tty_t *s_page; /* the monitor program's, while it is open */
 static volatile bool s_open;
 static volatile bool s_enabled = true; /* MONITOR_KEY handled */
 static temperature_sensor_handle_t s_tsens;
 
-typedef struct {
-  uint32_t idle[portNUM_PROCESSORS];
-  uint32_t now;
-} cpu_sample_t;
-
-static void cpu_sample(cpu_sample_t *s) {
-  for (int c = 0; c < portNUM_PROCESSORS; c++) {
-    s->idle[c] = (uint32_t)ulTaskGetIdleRunTimeCounterForCore(c);
-  }
-  s->now = (uint32_t)esp_timer_get_time();
+bool monitor_temperature(float *celsius) {
+  return s_tsens && temperature_sensor_get_celsius(s_tsens, celsius) == ESP_OK;
 }
 
-/* Busy percentage of core c between two samples. */
-static int cpu_load(const cpu_sample_t *a, const cpu_sample_t *b, int c) {
-  uint32_t wall = b->now - a->now;
-  uint32_t idle = b->idle[c] - a->idle[c];
-  if (wall == 0 || idle >= wall) {
-    return 0;
-  }
-  return (int)(100 - (uint64_t)idle * 100 / wall);
+/* ---- MONITOR_KEY: the monitor program ----------------------------------- */
+
+static const monitor_page_t *s_page_ops;
+
+void monitor_set_page(const monitor_page_t *page) {
+  s_page_ops = page;
 }
 
-static void out(const char *s) {
-  macjr_tty_write(s_mon, s, strlen(s));
+/* The tty the panel shows when no window is up. */
+static macjr_tty_t *under(void) {
+  return s_page ? s_page : s_tty;
 }
 
-/* The page is built as a list of lines and shown through the scrollable
- * list widget (from row 2 to the row above the bottom edge, scroll bar in
- * the last column), so it can hold more than fits on screen. */
-#define MON_VIEW_ROW 2
-#define MON_VIEW_H   (macjr_tty_rows(s_mon) - 2) /* the edges */
-#define MON_MAX_LINES 32
-static EXT_RAM_BSS_ATTR char s_lines[MON_MAX_LINES][128]; /* PSRAM */
-static int s_nlines;
-static macjr_tty_list_t s_list;
+static void notice(const char *title, const char *text, const char *fg);
 
-static void addline(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
-static void addline(const char *fmt, ...) {
-  if (s_nlines >= MON_MAX_LINES) {
+/* Show the monitor until MONITOR_KEY comes in again on fd (non-blocking)
+ * or the program ends (Cx). */
+static void run_monitor(int fd) {
+  if (!s_page_ops) {
     return;
   }
-  va_list ap;
-  va_start(ap, fmt);
-  vsnprintf(s_lines[s_nlines], sizeof(s_lines[0]), fmt, ap);
-  va_end(ap);
-  s_nlines++;
-}
-
-/* Green under 50%, yellow under 80%, red above. */
-static const char *load_color(int pct) {
-  return pct < 50 ? "\x1b[92m" : (pct < 80 ? "\x1b[93m" : "\x1b[91m");
-}
-
-/* One core's meter, as in htop: "0[|||||       23%]", the bars in the
- * load color, the figure in the meter's right end. */
-#define METER_W 15 /* cells between the brackets */
-static int cpu_meter(char *out, size_t len, int core, int pct) {
-  char num[8];
-  int nl = snprintf(num, sizeof(num), "%d%%", pct);
-  int fill = (pct * METER_W + 50) / 100;
-  int n = snprintf(out, len, "\x1b[96m%d\x1b[97m[%s", core, load_color(pct));
-  for (int i = 0; i < METER_W && n + 8 < (int)len; i++) {
-    if (i == METER_W - nl) {
-      n += snprintf(out + n, len - n, "\x1b[37m");
-    }
-    out[n++] = i >= METER_W - nl ? num[i - (METER_W - nl)] : i < fill ? '|' : ' ';
-  }
-  n += snprintf(out + n, len - n, "\x1b[97m]");
-  return n;
-}
-
-/* All cores on one line. */
-static void cpu_line(const cpu_sample_t *prev, const cpu_sample_t *cur) {
-  char text[sizeof(s_lines[0])];
-  int n = 0;
-  for (int c = 0; c < portNUM_PROCESSORS && n < (int)sizeof(text) - 1; c++) {
-    if (c) {
-      text[n++] = ' ';
-    }
-    n += cpu_meter(text + n, sizeof(text) - n, c, cpu_load(prev, cur, c));
-  }
-  text[n] = '\0';
-  addline("%s", text);
-}
-
-/* "SRAM 120/337K  PSRAM 1500/8192K" */
-static int mem_part(char *out, size_t len, const char *name, uint32_t caps) {
-  size_t total = heap_caps_get_total_size(caps);
-  size_t used = total - heap_caps_get_free_size(caps);
-  return snprintf(out, len, "\x1b[96m%s \x1b[97m%u/%uK", name, (unsigned)(used / 1024), (unsigned)(total / 1024));
-}
-
-static void mem_line(void) {
-  char text[sizeof(s_lines[0])];
-  int n = mem_part(text, sizeof(text), "SRAM", MALLOC_CAP_INTERNAL);
-#if CONFIG_SPIRAM
-  if (esp_psram_is_initialized()) {
-    n += snprintf(text + n, sizeof(text) - n, "  ");
-    mem_part(text + n, sizeof(text) - n, "PSRAM", MALLOC_CAP_SPIRAM);
-  } else
-#endif
-  {
-    snprintf(text + n, sizeof(text) - n, "  \x1b[96mPSRAM \x1b[97moff");
-  }
-  addline("%s", text);
-}
-
-/* ---- the process tree ---------------------------------------------------- */
-
-#define MAX_PROCS 8
-
-static monitor_procs_cb_t s_procs_cb;
-static monitor_proc_t s_procs[MAX_PROCS];
-static int s_nprocs;
-/* run time of each PID at the last refresh, for the CPU column */
-static struct {
-  int pid;
-  uint32_t runtime;
-} s_prev_rt[MAX_PROCS];
-static int s_nprev;
-
-void monitor_set_procs_cb(monitor_procs_cb_t cb) {
-  s_procs_cb = cb;
-}
-
-/* CPU share of process `p` since the last refresh, -1 if just seen. */
-static int proc_cpu(const monitor_proc_t *p, uint32_t wall) {
-  for (int i = 0; i < s_nprev; i++) {
-    if (s_prev_rt[i].pid == p->pid && wall > 0 && p->state != 'Z') {
-      uint32_t ran = p->runtime - s_prev_rt[i].runtime;
-      return ran >= wall ? 100 : (int)((uint64_t)ran * 100 / wall);
-    }
-  }
-  return -1;
-}
-
-static bool has_later_sibling(int idx) {
-  const monitor_proc_t *p = &s_procs[idx];
-  for (int i = 0; i < s_nprocs; i++) {
-    if (s_procs[i].ppid == p->ppid && s_procs[i].pid > p->pid) {
-      return true;
-    }
-  }
-  return false;
-}
-
-static int proc_index(int pid) {
-  for (int i = 0; i < s_nprocs; i++) {
-    if (s_procs[i].pid == pid) {
-      return i;
-    }
-  }
-  return -1;
-}
-
-/* One line of the tree: "  12 S   3% ├─└─NAME" (CP866 box drawing). */
-static void proc_line(int idx, uint32_t wall) {
-  const monitor_proc_t *p = &s_procs[idx];
-  char tree[32] = "", cpu[16];
-  /* the ancestors' columns, outermost first: │ where one has a sibling below */
-  int chain[8], depth = 0;
-  for (int at = proc_index(p->ppid); at >= 0 && depth < 8; at = proc_index(s_procs[at].ppid)) {
-    chain[depth++] = at;
-  }
-  int n = 0;
-  for (int d = depth - 1; d >= 0 && n < (int)sizeof(tree) - 3; d--) {
-    tree[n++] = has_later_sibling(chain[d]) ? '\xB3' : ' '; /* │ */
-    tree[n++] = ' ';
-  }
-  tree[n++] = has_later_sibling(idx) ? '\xC3' : '\xC0'; /* ├ └ */
-  tree[n++] = '\xC4';                                    /* ─ */
-  tree[n] = '\0';
-  int pct = proc_cpu(p, wall);
-  if (pct < 0) {
-    snprintf(cpu, sizeof(cpu), "   -");
-  } else {
-    snprintf(cpu, sizeof(cpu), "%3d%%", pct);
-  }
-  const char *color = p->state == 'R' ? "\x1b[92m" : p->state == 'Z' ? "\x1b[90m" : "\x1b[97m";
-  addline("%s%5d %c %s \x1b[37m%s%s%s", color, p->pid, p->state, cpu, tree, color, p->name);
-}
-
-/* Depth first from the kernel, children in PID order. */
-static void proc_subtree(int ppid, uint32_t wall) {
-  /* children of `ppid` in PID order (a handful: plain selection) */
-  int last = -1;
-  for (;;) {
-    int next = -1;
-    for (int i = 0; i < s_nprocs; i++) {
-      if (s_procs[i].ppid == ppid && s_procs[i].pid > last && (next < 0 || s_procs[i].pid < s_procs[next].pid)) {
-        next = i;
-      }
-    }
-    if (next < 0) {
-      return;
-    }
-    proc_line(next, wall);
-    proc_subtree(s_procs[next].pid, wall);
-    last = s_procs[next].pid;
-  }
-}
-
-/* The header and the tree, the kernel (PID 0, CPU0's load) at its root. */
-static void proc_lines(const cpu_sample_t *prev, const cpu_sample_t *cur) {
-  uint32_t wall = cur->now - prev->now;
-  s_nprocs = s_procs_cb ? s_procs_cb(s_procs, MAX_PROCS) : 0;
-  addline("\x1b[93m  PID S  CPU NAME");
-  addline("\x1b[97m%5d %c %3d%% kernel", 0, 'R', cpu_load(prev, cur, 0));
-  proc_subtree(0, wall);
-  s_nprev = 0;
-  for (int i = 0; i < s_nprocs; i++) {
-    s_prev_rt[s_nprev].pid = s_procs[i].pid;
-    s_prev_rt[s_nprev++].runtime = s_procs[i].runtime;
-  }
-}
-
-/* Rebuild the page's lines from the current stats: one line per thing,
- * as in top -- the summary, then the processes. */
-static void build_lines(const cpu_sample_t *prev, const cpu_sample_t *cur) {
-  s_nlines = 0;
-  cpu_line(prev, cur);
-  mem_line();
-
-  char line[sizeof(s_lines[0])];
-  int n;
-  float celsius;
-  if (s_tsens && temperature_sensor_get_celsius(s_tsens, &celsius) == ESP_OK) {
-    n = snprintf(line, sizeof(line), "\x1b[96mTemp \x1b[97m%.1fC", celsius);
-  } else {
-    n = snprintf(line, sizeof(line), "\x1b[96mTemp \x1b[97mn/a");
-  }
-  time_t now = time(NULL);
-  struct tm tm;
-  localtime_r(&now, &tm);
-  if (tm.tm_year >= 120) { /* year >= 2020: the clock has been set (NTP) */
-    snprintf(line + n, sizeof(line) - n, "  \x1b[96mTime \x1b[97m%02d:%02d:%02d", tm.tm_hour, tm.tm_min,
-             tm.tm_sec);
-  }
-  addline("%s", line);
-
-  uint64_t total, free_bytes;
-  if (sdcard_info(&total, &free_bytes) == ESP_OK) {
-    addline("\x1b[96mSD   \x1b[97m%lu/%lu MB free", (unsigned long)(free_bytes >> 20), (unsigned long)(total >> 20));
-  } else {
-    addline("\x1b[96mSD   \x1b[97mnot mounted");
-  }
-
-  char ssid[NET_SSID_MAX + 1], ip[40];
-  uint8_t mac[6];
-  bool online = net_wifi_status(ssid, ip);
-  net_wifi_mac(mac);
-  if (online) {
-    for (char *c = ssid; *c; c++) {
-      if ((unsigned char)*c < 0x20 || (unsigned char)*c >= 0x7F) {
-        *c = '?'; /* the font has no UTF-8 */
-      }
-    }
-    addline("\x1b[96mWiFi \x1b[97m%.14s \x1b[37m%s", ssid, ip);
-  } else {
-    addline("\x1b[96mWiFi \x1b[97mnot connected");
-  }
-  addline("\x1b[96mMAC  \x1b[97m%02x:%02x:%02x:%02x:%02x:%02x", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
-
-  proc_lines(prev, cur);
-}
-
-static void mon_item(int index, char *text, size_t len, void *ctx) {
-  (void)ctx;
-  snprintf(text, len, "%s", index < s_nlines ? s_lines[index] : "");
-}
-
-/* The frame, as the navigator's: double lines in grey, the page's scroll
- * bar for the right edge.
- *
- *   ╔═════════[MacJr system monitor]═════════╗
- *   ║ ...                                    ▲
- *   ╚═[F+K close  P->x x->P]═════════════════╝
- *
- * (the hint stays clear of the USB badge in the bottom-right corner) */
-#define MON_COLS_MAX 160 /* the widest tty drawn */
-#define MON_COLS     (macjr_tty_cols(s_mon) > MON_COLS_MAX ? MON_COLS_MAX : macjr_tty_cols(s_mon))
-#define COLOR_FRAME  "\x1b[0;37m"
-#define COLOR_TITLE  "\x1b[0;97;40m"
-#define COLOR_HINT   "\x1b[0;90;40m"
-
-/* A horizontal edge on `row`: corners l and r, ═ between, `label` in
- * brackets at column `col` (0-based; -1 centers it). */
-static void edge(int row, char l, char r, const char *label, const char *color, int col) {
-  char bars[MON_COLS_MAX + 1];
-  int cols = MON_COLS;
-  int len = (int)strlen(label);
-  memset(bars, '\xCD', cols); /* ═ */
-  bars[0] = l;
-  bars[cols - 1] = r;
-  bars[cols] = '\0';
-  if (col < 0) {
-    col = (cols - (len + 2)) / 2;
-  }
-  char buf[MON_COLS_MAX + 96];
-  snprintf(buf, sizeof(buf), "\x1b[%d;1H" COLOR_FRAME "%.*s[%s%s" COLOR_FRAME "]%s\x1b[0m", row, col, bars,
-           color, label, bars + col + len + 2);
-  out(buf);
-}
-
-static void draw_static(void) {
-  out("\x1b[?25l\x1b[0m\x1b[2J");
-  edge(1, '\xC9', '\xBB', "MacJr system monitor", COLOR_TITLE, -1); /* ╔ ╗ */
-  for (int r = MON_VIEW_ROW; r < MON_VIEW_ROW + MON_VIEW_H; r++) {
-    char buf[24];
-    snprintf(buf, sizeof(buf), "\x1b[%d;1H" COLOR_FRAME "\xBA", r); /* ║ */
-    out(buf);
-  }
-  edge(MON_VIEW_ROW + MON_VIEW_H, '\xC8', '\xBC', "F+K close  P->x x->P", COLOR_HINT, 2); /* ╚ ╝ */
-}
-
-/* Rebuild the lines and redraw the scrollable page. */
-static void draw_stats(const cpu_sample_t *prev, const cpu_sample_t *cur) {
-  build_lines(prev, cur);
-  macjr_tty_list_set_count(&s_list, s_nlines);
-  macjr_tty_list_draw_view(s_mon, &s_list);
-  macjr_display_flush(s_mon);
-}
-
-/* Show the monitor until MONITOR_KEY comes in again on fd (non-blocking). */
-static void run_monitor(int fd) {
   s_open = true; /* keys are the monitor's now */
-  draw_static();
-  macjr_tty_set_front(s_mon);
-  macjr_tty_list_init(&s_list, MON_VIEW_ROW, 2, MON_COLS - 1, MON_VIEW_H, mon_item, NULL);
-  cpu_sample_t prev, cur;
-  cpu_sample(&prev);
-  vTaskDelay(pdMS_TO_TICKS(100)); /* first CPU figures after 100 ms, not 1 s */
-
-  TickType_t next = xTaskGetTickCount();
-  for (;;) {
-    if ((int32_t)(xTaskGetTickCount() - next) >= 0) { /* refresh due */
-      cpu_sample(&cur);
-      draw_stats(&prev, &cur);
-      prev = cur;
-      next = xTaskGetTickCount() + pdMS_TO_TICKS(REFRESH_MS);
-    }
-    uint8_t key;
-    if (read(fd, &key, 1) == 1) {
-      if (key == MONITOR_KEY) {
-        break;
-      } else if (key == SCREENSHOT_KEY) {
-        take_screenshot();
-      } else if (key == KEY_MK_P_TO_X || key == KEY_MK_X_TO_P || key == KEY_MK_HOME || key == KEY_MK_END) {
-        int delta = key == KEY_MK_P_TO_X ? -1 : key == KEY_MK_X_TO_P ? 1 : key == KEY_MK_HOME ? -s_list.count : s_list.count;
-        if (macjr_tty_list_scroll(&s_list, delta)) {
-          macjr_tty_list_draw_view(s_mon, &s_list);
-          macjr_display_flush(s_mon);
-        }
-      }
-    }
-    vTaskDelay(pdMS_TO_TICKS(POLL_MS));
+  macjr_tty_t *page = NULL;
+  esp_err_t err = s_page_ops->open(&page);
+  if (err != ESP_OK) {
+    s_open = false;
+    notice("System monitor", err == ESP_ERR_NOT_FOUND ? "No /bin/monitor.elf" : esp_err_to_name(err), "93");
+    return;
   }
-
-  macjr_tty_set_front(s_tty);
+  s_page = page;
+  macjr_tty_set_front(s_page);
+  while (s_page_ops->running()) {
+    uint8_t key;
+    if (read(fd, &key, 1) != 1) {
+      vTaskDelay(pdMS_TO_TICKS(POLL_MS));
+    } else if (key == MONITOR_KEY) {
+      break;
+    } else if (key == SCREENSHOT_KEY) {
+      take_screenshot();
+    } else if (!KBD_IS_CHORD(key)) {
+      s_page_ops->key(key);
+    }
+  }
+  s_page = NULL;
+  macjr_tty_set_front(s_tty); /* before its tty goes */
+  s_page_ops->close();
   s_open = false;
 }
 
 /* A centered window with a title in its top edge and a line of text, on
- * the monitor's tty over a copy of what was on screen: the program's
- * screen, or the monitor page (kept and put back after). The program
- * goes on in the background meanwhile, as under the monitor page. */
+ * this task's tty over a copy of what was on screen: the program's
+ * screen, or the monitor's page. What is under it goes on in the
+ * background meanwhile. */
 typedef struct {
-  macjr_tty_screen_t *saved; /* the monitor page, when it was open */
-  bool was_open;
+  bool was_open; /* the monitor page is under it */
   macjr_tty_window_t win;
 } notice_t;
 
@@ -446,25 +127,17 @@ static void notice_set(notice_t *n, const char *title, const char *text, const c
   macjr_display_flush(s_mon);
 }
 
-/* Put an empty `w` x `h` window's place up (the screen under it copied to
- * the monitor's tty, which comes to the front); false if a screen can't be
- * copied (nothing shown). The caller draws the window. */
+/* Make room for a `w` x `h` window: the screen under it copied to this
+ * task's tty; false if it can't be copied (nothing shown). The caller
+ * draws the window and brings the tty to the front. */
 static bool overlay_open(notice_t *n, int w, int h) {
-  n->was_open = s_open;
-  if (n->was_open) {
-    n->saved = macjr_tty_save_screen(s_mon); /* the page, put back after */
-    if (!n->saved) {
-      return false;
-    }
-  } else {
-    macjr_tty_screen_t *shown = macjr_tty_save_screen(s_tty);
-    if (!shown) {
-      return false;
-    }
-    macjr_tty_restore_screen(s_mon, shown); /* the program's screen, under the window */
-    n->saved = NULL;
-    s_open = true;
+  macjr_tty_screen_t *shown = macjr_tty_save_screen(under());
+  if (!shown) {
+    return false;
   }
+  macjr_tty_restore_screen(s_mon, shown);
+  n->was_open = s_open;
+  s_open = true;
   macjr_tty_window_center(s_mon, &n->win, w, h);
   return true;
 }
@@ -475,21 +148,14 @@ static bool notice_open(notice_t *n, const char *title, const char *text, const 
     return false;
   }
   notice_set(n, title, text, fg);
-  if (!n->was_open) {
-    macjr_tty_set_front(s_mon);
-  }
+  macjr_tty_set_front(s_mon);
   return true;
 }
 
-/* Take the window down: the monitor page back, or the program's tty. */
+/* Take the window down: what was under it back. */
 static void notice_close(notice_t *n) {
-  if (n->was_open) {
-    macjr_tty_restore_screen(s_mon, n->saved);
-    macjr_display_flush(s_mon);
-  } else {
-    macjr_tty_set_front(s_tty);
-    s_open = false;
-  }
+  macjr_tty_set_front(under());
+  s_open = n->was_open;
 }
 
 /* Show the window for NOTICE_MS. */
@@ -634,9 +300,7 @@ static void choose_firmware(int fd) {
     return;
   }
   firmware_draw(&n, fw, count, sel);
-  if (!n.was_open) {
-    macjr_tty_set_front(s_mon);
-  }
+  macjr_tty_set_front(s_mon);
   int chosen = -1;
   for (;;) {
     uint8_t key;

@@ -90,7 +90,7 @@ static const char *TAG = "keyboard";
 
 /* Simultaneous open() of /dev/kbrd. While a program runs the firmware
  * holds 4 (key beep, monitor, exec's kill watch and sys_getkey() queue). */
-#define KBD_MAX_READERS 24
+#define KBD_MAX_READERS 26
 #define KBD_QUEUE_BYTES 32     /* per reader; keys are dropped when full */
 #define KBD_QUEUE_REMOTE 1024  /* a remote source's reader: a terminal sends bursts (a paste) */
 #define KBD_MAX_SELECTS 8      /* select() calls waiting at the same time */
@@ -159,7 +159,7 @@ static volatile uint16_t s_stable[KBD_ROWS]; /* debounced state, bit c = key dow
 static volatile uint32_t s_scans;            /* completed scans since init */
 static kbd_select_t *s_selects[KBD_MAX_SELECTS]; /* under s_readers_lock */
 static SemaphoreHandle_t s_readers_lock;
-static uint8_t s_sources = 1; /* bit n: source n in use; the board's always. Under s_readers_lock */
+static uint16_t s_sources = 1; /* bit n: source n in use; the board's always. Under s_readers_lock */
 
 static esp_err_t mcp_write_pair(uint8_t reg, uint8_t a, uint8_t b)
 {

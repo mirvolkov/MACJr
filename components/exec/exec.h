@@ -39,8 +39,9 @@ esp_err_t exec_apps_info(uint64_t *total, uint64_t *free_bytes);
 #define EXEC_MAX_PROCS 12
 
 /* Remote terminals at a time (exec_term_add()): the USB shell's, SSH
- * sessions', ptys (sys_pty_open(): a graphic shell's windows). */
-#define EXEC_MAX_REMOTE 7
+ * sessions', ptys (sys_pty_open(): a graphic shell's windows, the system
+ * monitor over the panel). */
+#define EXEC_MAX_REMOTE 8
 
 /* PID of the kernel: the parent of what the firmware spawns. Never killed. */
 #define EXEC_PID_KERNEL 0
@@ -104,6 +105,10 @@ int exec_procs(exec_proc_info_t *out, int max);
 /* Add `tty` with key source `kbd_src` as a terminal. ESP_ERR_INVALID_STATE
  * if EXEC_MAX_REMOTE are in use. */
 esp_err_t exec_term_add(macjr_tty_t *tty, int kbd_src);
+
+/* The tty of pty `pty`: for the firmware to bring it to the front, when
+ * the pty is on the panel's display (the system monitor's, main.c). */
+macjr_tty_t *exec_pty_tty(sys_pty_t *pty);
 
 /* The ptys (sys_pty_open(), pty.c) of process `pid`: closed as it ends. */
 void exec_pty_release(int pid);

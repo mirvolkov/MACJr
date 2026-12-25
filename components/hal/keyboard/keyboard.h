@@ -156,7 +156,7 @@ void keyboard_inject(uint8_t code);
  * source n, with its own queue, select() and O_NONBLOCK like any other.
  * Keys put to a source reach its readers only.
  */
-#define KBD_MAX_SOURCES     8  /* the board's included: the USB shell, SSH, a graphic shell's windows */
+#define KBD_MAX_SOURCES     9  /* the board's included: the USB shell, SSH, a graphic shell's windows, the monitor */
 #define KBD_SOURCE_PATH_MAX 16 /* "/dev/kbrd/<n>" and its NUL */
 
 /* "/dev/kbrd/<n>" for source n into `buf` (KBD_SOURCE_PATH_MAX bytes);

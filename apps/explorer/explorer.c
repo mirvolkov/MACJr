@@ -527,6 +527,16 @@ static void icon_timer(int x, int y) {
   fill(x + 22, y + 27, 4, 3, C_SHADOW);
 }
 
+static void icon_monitor(int x, int y) {
+  fill(x + 2, y + 3, 28, 26, C_FACE);
+  raised(x + 2, y + 3, 28, 26);
+  fill(x + 5, y + 6, 22, 20, C_DARK);
+  static const uint8_t load[] = {3, 5, 4, 8, 12, 9, 14, 11, 6, 7}; /* a CPU graph */
+  for (int i = 0; i < (int)sizeof(load); i++) {
+    fill(x + 6 + i * 2, y + 25 - load[i], 2, load[i], load[i] > 10 ? 0xAA5500 : 0x00AA00);
+  }
+}
+
 /* What the desktop offers. Programs built for any tty size, which lay out
  * in the window's TERM_COLS x TERM_ROWS. */
 static const app_t s_apps[] = {
@@ -534,6 +544,7 @@ static const app_t s_apps[] = {
     {"Shell", "/bin/sh.elf", icon_shell},
     {"MK-52", "/bin/mk52.elf", icon_calc},
     {"Timer", "/bin/countdown_timer.elf", icon_timer},
+    {"Monitor", "/bin/monitor.elf", icon_monitor},
 };
 #define N_APPS ((int)(sizeof(s_apps) / sizeof(s_apps[0])))
 
