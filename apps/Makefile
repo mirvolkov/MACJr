@@ -214,6 +214,34 @@ $(OUT)/%.ELF: $$(call app_objs,$$*) $(LIBGCC) $(EXPORTS)
 	@python3 tools/checkelf.py $(CROSS)readelf $@ $(EXPORTS) || { rm -f $@; exit 1; }
 	@echo "$@: $$(wc -c < $@) bytes"
 
+# ---- prince: Prince of Persia (vendor/SDLPoP, GPL-3) ----
+#
+# The game's sources as they are, without main.c (prince/prince.c starts it)
+# and what prince/compat.h switches off (replays, screenshots, lighting) or
+# has no use yet (stb_vorbis.c: there are no .ogg files). prince/ comes
+# first in the include path: its SDL2/SDL.h is the game's SDL. errno: see
+# homekit. No warnings: other people's code.
+POP_DIR  := ../vendor/SDLPoP/src
+POP_SRCS := $(addprefix $(POP_DIR)/, data.c menu.c midi.c opl3.c options.c seg000.c seg001.c seg002.c \
+  seg003.c seg004.c seg005.c seg006.c seg007.c seg008.c seg009.c seqtbl.c)
+POP_OBJS := $(patsubst $(POP_DIR)/%.c,$(OUT)/obj/prince/game/%.o,$(POP_SRCS))
+PRINCE_H := $(wildcard prince/*.h prince/SDL2/*.h)
+
+$(OUT)/obj/prince/game/%.o: $(POP_DIR)/%.c $(PRINCE_H)
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -std=gnu99 -w -D__PICOLIBC_ERRNO_FUNCTION=__errno -I prince -I $(POP_DIR) -include prince/compat.h -c $< -o $@
+
+# The defaults (options.c) turn the info screen on; prince.c has it off
+$(OUT)/obj/prince/game/options.o: CFLAGS += -Denable_info_screen=g_info_screen_default
+
+$(call app_objs,prince): CFLAGS += -D__PICOLIBC_ERRNO_FUNCTION=__errno
+$(call app_objs,prince): $(PRINCE_H)
+$(OUT)/PRINCE.ELF: $(POP_OBJS)
+
+# The game's data as one file, for PRINCE/prince.pak on the card
+$(OUT)/prince.pak: prince/tools/pack.py
+	python3 prince/tools/pack.py ../vendor/SDLPoP/data $@
+
 # ---- upython: MicroPython REPL ----
 #
 # The embed package (micropython_embed/) is compiled with its own flags:

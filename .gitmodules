@@ -13,3 +13,6 @@
 [submodule "vendor/esp-sdr"]
 	path = vendor/esp-sdr
 	url = https://github.com/ESPARGOS/esp-sdr.git
+[submodule "vendor/SDLPoP"]
+	path = vendor/SDLPoP
+	url = https://github.com/NagyD/SDLPoP.git
