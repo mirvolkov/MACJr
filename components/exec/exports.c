@@ -272,7 +272,7 @@ const struct esp_elfsym g_exec_exports[] = {
   ESP_ELFSYM_EXPORT(elf_find_sym),
   ESP_ELFSYM_EXPORT(esp_pthread_get_default_config),
   ESP_ELFSYM_EXPORT(esp_pthread_set_cfg),
-  ESP_ELFSYM_EXPORT(lseek),
+  EXEC_EXPORT_AS(lseek, exec_lseek),
   ESP_ELFSYM_EXPORT(qsort),
   ESP_ELFSYM_EXPORT(sprintf),
   ESP_ELFSYM_EXPORT(strstr),
