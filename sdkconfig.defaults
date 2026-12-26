@@ -80,7 +80,10 @@ CONFIG_ESP_WIFI_STATIC_TX_BUFFER_NUM=6
 
 # VFS entries: IDF takes 4 (/dev/null, uart, secondary, console), the
 # firmware the SD card, /dev and its devices
-CONFIG_VFS_MAX_COUNT=16
+CONFIG_VFS_MAX_COUNT=20
+
+# tcgetattr(), tcsetattr() & co. for /dev/uart
+CONFIG_VFS_SUPPORT_TERMIOS=y
 
 # Two app slots (partitions.csv) for updates from the SD card
 # (main/ota.c). A new firmware boots on trial: it confirms

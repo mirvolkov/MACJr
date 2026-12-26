@@ -130,7 +130,8 @@ static void got_size(sess_t *s, int rows, int cols) {
   }
 }
 
-/* Bytes for the program in front: ^C interrupts, the rest are keys. */
+/* Bytes for the program in front: ^C kills it (the shell gets it as a
+ * key), the rest are keys. */
 static void feed(sess_t *s, const uint8_t *d, size_t n) {
   if (!s->tty) {
     return;
@@ -140,7 +141,9 @@ static void feed(sess_t *s, const uint8_t *d, size_t n) {
     if (d[i] == 0x03) {
       keyboard_term_feed(s->src, &s->term, d + from, i - from);
       from = i + 1;
-      exec_term_interrupt(s->tty, s->pid);
+      if (!exec_term_interrupt(s->tty, s->pid)) {
+        keyboard_term_feed(s->src, &s->term, &d[i], 1); /* the shell is in front: its key */
+      }
     }
   }
   keyboard_term_feed(s->src, &s->term, d + from, n - from);

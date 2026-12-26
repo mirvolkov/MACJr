@@ -5,6 +5,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <sys/select.h>
+#include <sys/termios.h>
 #include <sys/types.h>
 
 #include "esp_elf.h"
@@ -28,6 +29,12 @@ ssize_t exec_read(int fd, void *buf, size_t len);
 ssize_t exec_write(int fd, const void *buf, size_t len);
 off_t exec_lseek(int fd, off_t off, int whence);
 int exec_select(int nfds, fd_set *readfds, fd_set *writefds, fd_set *exceptfds, struct timeval *timeout);
+int exec_ioctl(int fd, int request, ...);
+int exec_tcgetattr(int fd, struct termios *t);
+int exec_tcsetattr(int fd, int actions, const struct termios *t);
+int exec_tcdrain(int fd);
+int exec_tcflush(int fd, int which);
+int exec_tcsendbreak(int fd, int duration);
 bool exec_keyboard_key_down(uint8_t code); /* false while the process isn't the top of its terminal */
 void exec_vTaskDelay(TickType_t ticks);
 

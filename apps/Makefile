@@ -50,7 +50,9 @@ app_objs = $(patsubst %.c,$(OUT)/obj/%.o,$(wildcard $(call lower,$(1))/*.c))
 # Include dirs, defines and toolchain options of the firmware build
 FW_FLAGS := $(shell python3 tools/appflags.py $(FIRMWARE_BUILD)/compile_commands.json)
 
-CFLAGS := $(FW_FLAGS) -I../sdk/include \
+# The SDK's headers come first: its <termios.h> and <sys/ioctl.h> are Linux's.
+# errno: see homekit, below.
+CFLAGS := -I../sdk/include $(FW_FLAGS) -D__PICOLIBC_ERRNO_FUNCTION=__errno \
           -O2 -Wall -Wextra -Wno-unused-parameter -Wno-sign-compare \
           -ffunction-sections -fdata-sections -fvisibility=hidden -fPIC \
           -Dmain=app_main
@@ -393,7 +395,8 @@ flash-apps: all
 install: all
 	@test -n "$(CARD)" || { echo "usage: make install CARD=/Volumes/<card>"; exit 1; }
 	mkdir -p "$(CARD)/SRC/INCLUDE"
-	cp cc/sd/SRC/INCLUDE/*.h "$(CARD)/SRC/INCLUDE/"
+	cp -R cc/sd/SRC/INCLUDE/ "$(CARD)/SRC/INCLUDE/"
+	cp -R $(addprefix ../sdk/include/,termios.h sys asm linux i2c) "$(CARD)/SRC/INCLUDE/" # the Linux ones
 	cp -n cc/sd/SRC/*.c "$(CARD)/SRC/" || true # the examples, unless already there
 	-command -v dot_clean >/dev/null && dot_clean -m "$(CARD)/SRC" # macOS ._ metadata files
 

@@ -110,6 +110,14 @@ bool uart_port_rts(int port);
 /* Whether the device asserts CTS: a low pad (false without a CTS pin). */
 bool uart_port_cts(int port);
 
+/* Loopback inside the chip: what is sent is received (for tests). */
+esp_err_t uart_port_set_loop(int port, bool on);
+bool uart_port_loop(int port);
+
+/* Hold TXD at its active level (a break) until switched off. Let what was
+ * written go out first (uart_port_tx_done()). */
+esp_err_t uart_port_set_break(int port, bool on);
+
 /* The level on signal sig's pad, -1 if it has no pin. */
 int uart_port_level(int port, uart_signal_t sig);
 

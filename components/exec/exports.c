@@ -20,6 +20,7 @@
 #include <string.h>
 #include <sys/select.h>
 #include <sys/stat.h>
+#include <sys/termios.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -252,6 +253,17 @@ const struct esp_elfsym g_exec_exports[] = {
   ESP_ELFSYM_EXPORT(readdir),
   ESP_ELFSYM_EXPORT(closedir),
   EXEC_EXPORT_AS(select, exec_select),
+  /* devices as on Linux: /dev/uart, /dev/i2c, /dev/spi (hwdev.h) */
+  EXEC_EXPORT_AS(ioctl, exec_ioctl),
+  EXEC_EXPORT_AS(tcgetattr, exec_tcgetattr),
+  EXEC_EXPORT_AS(tcsetattr, exec_tcsetattr),
+  EXEC_EXPORT_AS(tcdrain, exec_tcdrain),
+  EXEC_EXPORT_AS(tcflush, exec_tcflush),
+  EXEC_EXPORT_AS(tcsendbreak, exec_tcsendbreak),
+  ESP_ELFSYM_EXPORT(cfgetispeed),
+  ESP_ELFSYM_EXPORT(cfgetospeed),
+  ESP_ELFSYM_EXPORT(cfsetispeed),
+  ESP_ELFSYM_EXPORT(cfsetospeed),
 
   /* process control */
   EXEC_EXPORT_AS(usleep, exec_usleep),

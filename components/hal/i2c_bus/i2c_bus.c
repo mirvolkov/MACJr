@@ -18,6 +18,27 @@ static StaticSemaphore_t s_lock_buf;
 static SemaphoreHandle_t s_lock;
 static portMUX_TYPE s_lock_mux = portMUX_INITIALIZER_UNLOCKED;
 
+static uint32_t s_claimed[128 / 32]; /* bit per address, under s_lock_mux */
+
+void i2c_bus_claim(uint8_t addr, bool claimed)
+{
+    if (addr >= 128) {
+        return;
+    }
+    taskENTER_CRITICAL(&s_lock_mux);
+    if (claimed) {
+        s_claimed[addr / 32] |= 1u << (addr % 32);
+    } else {
+        s_claimed[addr / 32] &= ~(1u << (addr % 32));
+    }
+    taskEXIT_CRITICAL(&s_lock_mux);
+}
+
+bool i2c_bus_claimed(uint8_t addr)
+{
+    return addr < 128 && (s_claimed[addr / 32] >> (addr % 32) & 1);
+}
+
 esp_err_t i2c_bus_get(i2c_master_bus_handle_t *out)
 {
     /* First call happens from app_main before any driver task exists, but

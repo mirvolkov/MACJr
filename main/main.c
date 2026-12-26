@@ -55,6 +55,7 @@
 #include "pipedev.h"
 #include "ir_rx.h"
 #include "ir_tx.h"
+#include "hwdev.h"
 #include "uart_db9.h"
 #include "net.h"
 #include "ota.h"
@@ -315,6 +316,8 @@ void app_main(void) {
     ESP_LOGE(TAG, "display_hal_init failed");
     return;
   }
+
+  hwdev_init(); /* /dev/uart, /dev/i2c, /dev/spi: after their ports and the display */
 
   /* If the kernel ever has to force-delete a program that was drawing on the
    * display HAL itself (life, the image viewer), hand its draw lock back so

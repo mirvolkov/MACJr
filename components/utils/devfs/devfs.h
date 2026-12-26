@@ -21,8 +21,8 @@ extern "C" {
  *
  * A device is listed once its driver calls devfs_add() after registering
  * it, so a device that failed to start isn't there. Only the firmware's
- * own devices are listed; ESP-IDF's (/dev/null, /dev/console, /dev/uart,
- * ...) still open but stay out of the listing.
+ * own devices are listed; ESP-IDF's (/dev/null, /dev/console,
+ * /dev/uart/0, ...) still open but stay out of the listing.
  */
 #define DEVFS_DIR "/dev"
 

@@ -101,6 +101,7 @@
 #include "exec.h"
 #include "exec_exports.h"
 #include "exec_priv.h"
+#include "hwdev.h"
 #include "pipedev.h"
 #include "ttydev.h"
 
@@ -111,8 +112,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/select.h>
 #include <sys/stat.h>
+#include <sys/termios.h>
 #include <unistd.h>
 
 #include "esp_elf.h"
@@ -646,15 +649,21 @@ bool exec_keyboard_key_down(uint8_t code) {
   return keyboard_key_down(code);
 }
 
+/* /dev/i2c or /dev/spi (hwdev.h) */
+static bool is_bus(const struct stat *st) {
+  return S_ISCHR(st->st_mode) && (st->st_rdev == (dev_t)I2C_RDEV || st->st_rdev == (dev_t)SPI_RDEV);
+}
+
 /* Block until `fd` has data, checking for a kill meanwhile. Only for a
  * blocking character device (/dev/kbrd, /dev/db/...): files don't block,
  * and select() of a driver without select support just times out.
- * /dev/tty waits for its keys itself, checking for a kill. */
+ * /dev/tty and /dev/uart wait themselves, checking for a kill; /dev/i2c
+ * and /dev/spi have nothing to wait for. */
 static void wait_readable(int fd) {
   struct stat st;
   int flags = fcntl(fd, F_GETFL);
   if (flags < 0 || (flags & O_NONBLOCK) || fstat(fd, &st) != 0 || !S_ISCHR(st.st_mode) ||
-      st.st_rdev == TTY_RDEV) {
+      st.st_rdev == TTY_RDEV || st.st_rdev == (dev_t)UART_RDEV || is_bus(&st)) {
     return;
   }
   for (;;) {
@@ -718,10 +727,11 @@ static void io_end(bool raised) {
   }
 }
 
-/* A file, not a device: only its calls never wait for anyone but the disk */
+/* A file or a bus, not another device: only its calls never wait for
+ * anyone but the hardware, and hold its locks meanwhile */
 static bool is_file(int fd) {
   struct stat st;
-  return fstat(fd, &st) == 0 && S_ISREG(st.st_mode);
+  return fstat(fd, &st) == 0 && (S_ISREG(st.st_mode) || is_bus(&st));
 }
 
 /* open() for a process: EMFILE once it has MAX_FDS open (a descriptor it
@@ -731,6 +741,9 @@ int exec_open(const char *path, int flags, int mode) {
   char src[KBD_SOURCE_PATH_MAX];
   if (p && p->term != TERM_BOARD && path && strcmp(path, KBD_DEV_PATH) == 0) {
     path = keyboard_source_path(s_terms[p->term].src, src); /* its terminal's keys */
+  }
+  if (path && strcmp(path, UART_DEV) == 0) {
+    path = UART_DEV_TTYS; /* ESP-IDF's consoles have that name (hwdev.h) */
   }
   bool kbd = p && path && strncmp(path, KBD_DEV_PATH, strlen(KBD_DEV_PATH)) == 0;
   bool file = path && strncmp(path, "/dev/", 5) != 0;
@@ -820,6 +833,48 @@ off_t exec_lseek(int fd, off_t off, int whence) {
   off_t at = lseek(fd, off, whence);
   io_end(raised);
   return at;
+}
+
+/* ioctl() and termios: 0..2 are the process's tty here too, not the
+ * firmware's console, which has those numbers in the VFS. */
+static int dev_fd(int fd) {
+  int std = std_of(fd);
+  return std >= 0 ? std : fd;
+}
+
+int exec_ioctl(int fd, int request, ...) {
+  va_list ap;
+  va_start(ap, request);
+  void *arg = va_arg(ap, void *);
+  va_end(ap);
+  fd = dev_fd(fd);
+  if (!is_file(fd)) {
+    return ioctl(fd, request, arg);
+  }
+  bool raised = io_begin();
+  int ret = ioctl(fd, request, arg);
+  io_end(raised);
+  return ret;
+}
+
+int exec_tcgetattr(int fd, struct termios *t) {
+  return tcgetattr(dev_fd(fd), t);
+}
+
+int exec_tcsetattr(int fd, int actions, const struct termios *t) {
+  return tcsetattr(dev_fd(fd), actions, t);
+}
+
+int exec_tcdrain(int fd) {
+  return tcdrain(dev_fd(fd));
+}
+
+int exec_tcflush(int fd, int which) {
+  return tcflush(dev_fd(fd), which);
+}
+
+int exec_tcsendbreak(int fd, int duration) {
+  return tcsendbreak(dev_fd(fd), duration);
 }
 
 /* ---- stdio on the program's tty -------------------------------------- */

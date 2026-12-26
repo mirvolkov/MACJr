@@ -957,10 +957,12 @@ static void on_channel_data(sess_t *s, const uint8_t *p, size_t n) {
   if (s->pid && s->src > 0) {
     size_t from = 0;
     for (size_t i = 0; i < dl; i++) {
-      if (d[i] == 0x03) { /* ^C: the program in front, not the shell */
+      if (d[i] == 0x03) { /* ^C: kills the program in front; the shell gets it as a key */
         keyboard_term_feed(s->src, &s->term, d + from, i - from);
         from = i + 1;
-        exec_term_interrupt(s->tty, s->pid);
+        if (!exec_term_interrupt(s->tty, s->pid)) {
+          keyboard_term_feed(s->src, &s->term, &d[i], 1); /* the shell is in front: its key */
+        }
       }
     }
     keyboard_term_feed(s->src, &s->term, d + from, dl - from);

@@ -9,6 +9,10 @@
 #include "esp_lcd_panel_ops.h"
 #include "driver/spi_master.h"
 #include "driver/gpio.h"
+#include "esp_heap_caps.h"
+#include "esp_rom_gpio.h"
+#include "esp_rom_sys.h"
+#include "soc/spi_periph.h"
 #include "lcd.h"
 
 /*
@@ -26,7 +30,7 @@
 
 // Display / SPI configuration
 #define LCD_HOST           SPI3_HOST
-#define LCD_PIXEL_CLOCK_HZ (80 * 1000 * 1000) // 80 MHz
+#define LCD_PIXEL_CLOCK_HZ LCD_SPI_MAX_HZ // 80 MHz
 #define LCD_CMD_BITS       8
 #define LCD_PARAM_BITS     8
 
@@ -158,4 +162,93 @@ esp_err_t lcd_init(void)
 
     ESP_LOGI(TAG, "LCD ready: %dx%d @ %d MHz", LCD_H_RES, LCD_V_RES, LCD_PIXEL_CLOCK_HZ / 1000000);
     return ESP_OK;
+}
+
+/* ---- raw transfers (/dev/spi) -------------------------------------------- */
+
+#define RAW_CHUNK 2048 /* the DMA buffer they go through, only while sending */
+
+static spi_device_handle_t s_raw; /* on the panel's bus, without a CS of its own */
+static lcd_raw_cfg_t s_raw_cfg;   /* what s_raw was made for */
+
+static esp_err_t raw_device(const lcd_raw_cfg_t *cfg)
+{
+    if (s_raw && s_raw_cfg.mode == cfg->mode && s_raw_cfg.lsb_first == cfg->lsb_first) {
+        return ESP_OK;
+    }
+    if (s_raw) {
+        spi_bus_remove_device(s_raw);
+        s_raw = NULL;
+    }
+    spi_device_interface_config_t dev = {
+        .mode = cfg->mode,
+        .clock_speed_hz = LCD_SPI_MAX_HZ, /* each transfer has its own */
+        .spics_io_num = -1,
+        /* half duplex: it only sends, and full duplex has a lower speed limit */
+        .flags = SPI_DEVICE_HALFDUPLEX | SPI_DEVICE_NO_DUMMY | (cfg->lsb_first ? SPI_DEVICE_TXBIT_LSBFIRST : 0),
+        .queue_size = 1,
+    };
+    esp_err_t err = spi_bus_add_device(LCD_HOST, &dev, &s_raw);
+    if (err == ESP_OK) {
+        s_raw_cfg = *cfg;
+    } else {
+        s_raw = NULL;
+    }
+    return err;
+}
+
+esp_err_t lcd_raw_transfer(const lcd_raw_cfg_t *cfg, const lcd_raw_xfer_t *x, size_t n)
+{
+    esp_err_t err = raw_device(cfg);
+    if (err != ESP_OK) {
+        return err;
+    }
+    uint8_t *buf = heap_caps_malloc(RAW_CHUNK, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
+    if (!buf) {
+        return ESP_ERR_NO_MEM;
+    }
+    err = spi_device_acquire_bus(s_raw, portMAX_DELAY);
+    if (err != ESP_OK) {
+        free(buf);
+        return err;
+    }
+    /* CS by hand, so it stays low across chunks; the panel's driver has the
+     * pin on the SPI peripheral's CS0, where it goes back to below. D/C it
+     * sets before every transfer of its own. */
+    gpio_set_level(ST7789_CS, 1);
+    gpio_set_direction(ST7789_CS, GPIO_MODE_OUTPUT);
+    gpio_set_level(ST7789_DC, cfg->dc);
+
+    for (size_t i = 0; i < n && err == ESP_OK; i++) {
+        if (!cfg->no_cs) {
+            gpio_set_level(ST7789_CS, 0);
+        }
+        for (size_t at = 0; at < x[i].len && err == ESP_OK;) {
+            size_t part = x[i].len - at < RAW_CHUNK ? x[i].len - at : RAW_CHUNK;
+            if (x[i].tx) {
+                memcpy(buf, (const uint8_t *)x[i].tx + at, part);
+            } else {
+                memset(buf, 0, part);
+            }
+            spi_transaction_t t = {
+                .length = part * 8,
+                .tx_buffer = buf,
+                .override_freq_hz = x[i].hz,
+            };
+            err = spi_device_transmit(s_raw, &t);
+            at += part;
+        }
+        if (x[i].delay_us) {
+            esp_rom_delay_us(x[i].delay_us);
+        }
+        if (x[i].cs_change) {
+            gpio_set_level(ST7789_CS, 1);
+        }
+    }
+
+    gpio_set_level(ST7789_CS, 1);
+    esp_rom_gpio_connect_out_signal(ST7789_CS, spi_periph_signal[LCD_HOST].spics_out[0], false, false);
+    spi_device_release_bus(s_raw);
+    free(buf);
+    return err;
 }

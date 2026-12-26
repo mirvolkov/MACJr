@@ -175,6 +175,23 @@ static void flush_row(macjr_hal_display_t *d)
     s_row_h = 0;
 }
 
+esp_err_t display_hal_raw_transfer(const lcd_raw_cfg_t *cfg, const lcd_raw_xfer_t *x, size_t n)
+{
+    if (!s_draw_sem) {
+        return ESP_ERR_INVALID_STATE; /* no display */
+    }
+    taskENTER_CRITICAL(&s_owner_mux);
+    bool nested = s_draw_owner == xTaskGetCurrentTaskHandle(); /* a program in its own frame */
+    taskEXIT_CRITICAL(&s_owner_mux);
+    draw_begin();
+    flush_row(&s_hal); /* what was drawn before goes out before */
+    esp_err_t err = lcd_raw_transfer(cfg, x, n);
+    if (!nested) {
+        draw_end();
+    }
+    return err;
+}
+
 static void hal_begin_frame(macjr_hal_display_t *d)
 {
     (void)d;

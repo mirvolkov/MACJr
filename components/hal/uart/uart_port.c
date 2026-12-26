@@ -27,13 +27,15 @@ typedef struct {
   unsigned inv;
   unsigned flow;
   bool rts;
+  bool loop; /* TXD fed back to RXD inside the chip */
+  bool brk;  /* TXD held at its active level: a break */
 } port_t;
 
 /* As the board has them at boot (uart_port.h). */
 static const port_t s_boot[UART_PORTS] = {
-    [0] = {false, {43, 44, -1, -1}, {115200, 8, 'N', 1}, 0, 0, false},
-    [1] = {false, {17, 18, 15, 16}, {9600, 8, 'N', 1}, 0, 0, false},
-    [2] = {false, {-1, -1, -1, -1}, {115200, 8, 'N', 1}, 0, 0, false},
+    [0] = {false, {43, 44, -1, -1}, {115200, 8, 'N', 1}, 0, 0, false, false, false},
+    [1] = {false, {17, 18, 15, 16}, {9600, 8, 'N', 1}, 0, 0, false, false, false},
+    [2] = {false, {-1, -1, -1, -1}, {115200, 8, 'N', 1}, 0, 0, false, false, false},
 };
 
 static const uint32_t s_inv_flag[UART_SIGNALS] = {
@@ -100,7 +102,12 @@ static uint32_t inverse_flags(unsigned mask) {
   return flags;
 }
 
-/* Format and flow control, then the inversion and RTS they reset. */
+/* The inversion as asked for; a break is the idle TXD line inverted. */
+static esp_err_t apply_lines(int port, const port_t *st) {
+  return uart_set_line_inverse(port, inverse_flags(st->inv ^ (st->brk ? UART_INV(UART_SIG_TXD) : 0)));
+}
+
+/* Format and flow control, then the inversion, loopback and RTS they reset. */
 static esp_err_t apply_config(int port, const port_t *st) {
   uart_config_t cfg;
   esp_err_t err = to_config(&st->fmt, st->flow, &cfg);
@@ -108,7 +115,10 @@ static esp_err_t apply_config(int port, const port_t *st) {
     err = uart_param_config(port, &cfg);
   }
   if (err == ESP_OK) {
-    err = uart_set_line_inverse(port, inverse_flags(st->inv));
+    err = apply_lines(port, st);
+  }
+  if (err == ESP_OK) {
+    err = uart_set_loop_back(port, st->loop);
   }
   if (err == ESP_OK && !(st->flow & UART_FLOW_RTS)) {
     err = uart_set_rts(port, st->rts ? 1 : 0); /* 1: asserted */
@@ -197,6 +207,7 @@ void uart_port_close(int port) {
     /* the DB9 port: its pins, no flow control; format, inversion, RTS stay */
     st->pins = s_boot[1].pins;
     st->flow = 0;
+    st->loop = st->brk = false;
     apply_config(port, st);
     apply_pins(port, &st->pins);
   } else if (st->open) {
@@ -282,9 +293,11 @@ esp_err_t uart_port_set_inverse(int port, unsigned mask) {
     return ESP_ERR_INVALID_ARG;
   }
   lock(port);
-  esp_err_t err = s_port[port].open ? uart_set_line_inverse(port, inverse_flags(mask)) : ESP_ERR_INVALID_STATE;
+  port_t next = s_port[port];
+  next.inv = mask;
+  esp_err_t err = next.open ? apply_lines(port, &next) : ESP_ERR_INVALID_STATE;
   if (err == ESP_OK) {
-    s_port[port].inv = mask;
+    s_port[port] = next;
   }
   unlock(port);
   return err;
@@ -331,6 +344,38 @@ esp_err_t uart_port_set_rts(int port, bool asserted) {
 
 bool uart_port_rts(int port) {
   return valid(port) && s_port[port].rts;
+}
+
+esp_err_t uart_port_set_loop(int port, bool on) {
+  if (!valid(port)) {
+    return ESP_ERR_INVALID_ARG;
+  }
+  lock(port);
+  esp_err_t err = s_port[port].open ? uart_set_loop_back(port, on) : ESP_ERR_INVALID_STATE;
+  if (err == ESP_OK) {
+    s_port[port].loop = on;
+  }
+  unlock(port);
+  return err;
+}
+
+bool uart_port_loop(int port) {
+  return valid(port) && s_port[port].loop;
+}
+
+esp_err_t uart_port_set_break(int port, bool on) {
+  if (!valid(port)) {
+    return ESP_ERR_INVALID_ARG;
+  }
+  lock(port);
+  port_t next = s_port[port];
+  next.brk = on;
+  esp_err_t err = next.open ? apply_lines(port, &next) : ESP_ERR_INVALID_STATE;
+  if (err == ESP_OK) {
+    s_port[port] = next;
+  }
+  unlock(port);
+  return err;
 }
 
 int uart_port_level(int port, uart_signal_t sig) {

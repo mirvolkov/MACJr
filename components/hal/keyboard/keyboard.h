@@ -184,7 +184,7 @@ typedef struct {
  * (every input's delete), Up/Down -> П->x / x->П, Left/Right and
  * Home/End -> ←ШГ / ШГ-> (with Shift, Ctrl or Alt too);
  * the digits as the board's digit keys (KEY_MK_0..9: what programs read
- * for them), the rest of printable ASCII, Tab and ^D as they are; anything
+ * for them), the rest of printable ASCII, Tab, ^C and ^D as they are; anything
  * else is dropped. A lone Esc can only be told from the start of a
  * sequence by what comes next, or by nothing coming: call
  * keyboard_term_idle() when the line has been quiet a moment. */

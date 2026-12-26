@@ -6,8 +6,7 @@
 
 #include <stdint.h>
 
-typedef uint32_t tcflag_t;
-typedef uint8_t cc_t;
+/* No tcflag_t and cc_t here: <sys/termios.h> has its own, of other sizes. */
 
 #define MACJR_NCCS 16
 
@@ -50,10 +49,10 @@ typedef uint8_t cc_t;
 #define MACJR_TOSTOP (1u << 7)
 
 struct macjr_termios {
-  tcflag_t c_iflag;
-  tcflag_t c_oflag;
-  tcflag_t c_lflag;
-  cc_t c_cc[MACJR_NCCS];
+  uint32_t c_iflag;
+  uint32_t c_oflag;
+  uint32_t c_lflag;
+  uint8_t c_cc[MACJR_NCCS];
 };
 
 struct macjr_winsize {

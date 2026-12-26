@@ -1,6 +1,7 @@
 #ifndef MACJR_DISPLAY_HAL_H
 #define MACJR_DISPLAY_HAL_H
 
+#include "lcd.h"
 #include "tty/hal_display.h"
 
 #ifdef __cplusplus
@@ -24,6 +25,13 @@ macjr_hal_display_t *display_hal_init(void);
  * into the loader with exec_set_kill_cleanup().
  */
 void macjr_display_abandon(void *task);
+
+/*
+ * Send raw bytes over the panel's SPI bus (/dev/spi), between the console's
+ * frames. The panel obeys them; the console and the screenshot copy don't
+ * know what they did.
+ */
+esp_err_t display_hal_raw_transfer(const lcd_raw_cfg_t *cfg, const lcd_raw_xfer_t *x, size_t n);
 
 #ifdef __cplusplus
 }

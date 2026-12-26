@@ -1,6 +1,8 @@
 #ifndef MACJR_LCD_H
 #define MACJR_LCD_H
 
+#include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include "esp_err.h"
 #include "esp_lcd_panel_ops.h"
@@ -38,6 +40,30 @@ uint32_t lcd_blit_async(int x1, int y1, int x2, int y2, const void *buf);
 /* Block until the transfer lcd_blit_async() returned `ticket` for (and every
  * transfer before it) has finished. */
 void lcd_wait(uint32_t ticket);
+
+/* Raw access to the panel's SPI bus, for /dev/spi. There is no MISO line:
+ * the bus only sends. */
+#define LCD_SPI_MAX_HZ (80 * 1000 * 1000)
+
+typedef struct {
+    const void *tx;    /* any memory; NULL sends zeros */
+    size_t len;        /* bytes */
+    uint32_t hz;       /* up to LCD_SPI_MAX_HZ */
+    uint16_t delay_us; /* after the transfer, before CS changes */
+    bool cs_change;    /* release CS before the next transfer */
+} lcd_raw_xfer_t;
+
+typedef struct {
+    uint8_t mode;   /* SPI mode 0..3 */
+    bool lsb_first;
+    bool no_cs;     /* leave the panel's CS released */
+    bool dc;        /* the panel's D/C line: true data, false a command */
+} lcd_raw_cfg_t;
+
+/* Send `n` transfers as one message, CS held from the first to the last.
+ * Waits until they are out. The caller keeps other drawing off the bus:
+ * use display_hal_raw_transfer(). */
+esp_err_t lcd_raw_transfer(const lcd_raw_cfg_t *cfg, const lcd_raw_xfer_t *x, size_t n);
 
 #ifdef __cplusplus
 }

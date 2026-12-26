@@ -10,6 +10,7 @@
  * The offset only takes effect after a PLL reset.
  */
 #include "si5351.h"
+#include "i2c_bus.h"
 
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
@@ -108,6 +109,7 @@ esp_err_t si5351_init(i2c_master_bus_handle_t bus)
     if (!s_dev && (ret = i2c_master_bus_add_device(bus, &dev_cfg, &s_dev)) != ESP_OK) {
         return ret;
     }
+    i2c_bus_claim(SI5351_ADDR, true); /* ours: not for /dev/i2c */
 
     /* Wait for SYS_INIT to clear (chip finished power-up). */
     uint8_t status = STATUS_SYS_INIT;
@@ -134,6 +136,7 @@ esp_err_t si5351_init(i2c_master_bus_handle_t bus)
 
 fail:
     i2c_master_bus_rm_device(s_dev);
+    i2c_bus_claim(SI5351_ADDR, false);
     s_dev = NULL;
     return ret;
 }

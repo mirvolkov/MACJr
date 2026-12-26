@@ -188,7 +188,11 @@ static esp_err_t mcp_find(void)
                 .device_address = addr,
                 .scl_speed_hz = KBD_I2C_HZ,
             };
-            return i2c_master_bus_add_device(s_bus, &dev_cfg, &s_dev);
+            esp_err_t ret = i2c_master_bus_add_device(s_bus, &dev_cfg, &s_dev);
+            if (ret == ESP_OK) {
+                i2c_bus_claim(addr, true); /* ours: not for /dev/i2c */
+            }
+            return ret;
         }
     }
     ESP_LOGE(TAG, "MCP23018 not found on 0x20..0x27");
@@ -382,7 +386,7 @@ static void term_byte(int src, uint8_t c)
         keyboard_source_put(src, KEY_ESC);
     } else if (c >= '0' && c <= '9') {
         keyboard_source_put(src, s_term_digits[c - '0']);
-    } else if (c == '\t' || c == 0x04 || (c >= 0x20 && c < 0x7f)) {
+    } else if (c == '\t' || c == 0x03 || c == 0x04 || (c >= 0x20 && c < 0x7f)) {
         keyboard_source_put(src, c);
     } /* other control bytes and UTF-8: no key */
 }

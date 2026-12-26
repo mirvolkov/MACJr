@@ -21,7 +21,9 @@
  * client's typing, keyboard_term_feed()): printable ASCII, the digit keys
  * as digits, ←ШГ (and Backspace) deletes, В↑ / Enter runs the line, П→x /
  * x→П (Up / Down) walk the history, Cx drops the line and on an empty one
- * leaves the shell, as does ^D.
+ * leaves the shell, as does ^D. ^C drops the line, and stops a built-in
+ * that waits or copies (cat, cp, mv), as does Cx; exit code 130. (A
+ * program in front it kills: the terminal's side does that.)
  *
  * Layout comes from the tty's size: the line may take what is left of the
  * row after the prompt.
@@ -33,6 +35,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/select.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -42,6 +45,8 @@
 #define LINE_MAX_  160 /* bytes of a line, at most (and the row's width) */
 #define ARGS_MAX   16
 #define HISTORY    8
+#define KEY_INTR   0x03 /* ^C from a remote terminal */
+#define STOPPED    130  /* the exit code after it, as in Unix shells */
 #define PATH_MAX_  128
 #define PROMPT     "\x1b[92mmacjr\x1b[0m:\x1b[94m%s\x1b[0m$ "
 
@@ -52,6 +57,8 @@ typedef struct {
   int n_hist;
   bool quit;
   int status;     /* the last command's exit code */
+  unsigned char ahead[128]; /* keys typed while a built-in ran, for the next line */
+  int n_ahead;
 } sh_t;
 
 /* ---- output ------------------------------------------------------------ */
@@ -223,11 +230,70 @@ static void cmd_cd(sh_t *sh, int argc, char **argv) {
   }
 }
 
+/* ---- reading, until ^C --------------------------------------------------- */
+
+/* ^C or Cx pressed? `keys`: /dev/tty, non-blocking. Other keys are kept
+ * for the next line. */
+static bool stopped(sh_t *sh, int keys) {
+  unsigned char key;
+  while (keys >= 0 && read(keys, &key, 1) == 1) {
+    if (key == KEY_INTR || key == KEY_ESC) {
+      put(sh, "^C\n");
+      sh->status = STOPPED;
+      sh->n_ahead = 0;
+      return true;
+    }
+    if (sh->n_ahead < (int)sizeof(sh->ahead)) {
+      sh->ahead[sh->n_ahead++] = key;
+    }
+  }
+  return false;
+}
+
+static int open_keys(void) {
+  return open("/dev/tty", O_RDONLY | O_NONBLOCK);
+}
+
+/* open() for read_some(): a device that may keep us waiting (/dev/uart,
+ * /dev/log) doesn't block, so that the keys can be watched. */
+static int open_in(const char *path) {
+  int fd = open(path, O_RDONLY);
+  struct stat st;
+  if (fd >= 0 && fstat(fd, &st) == 0 && !S_ISREG(st.st_mode)) {
+    int flags = fcntl(fd, F_GETFL, 0);
+    if (flags >= 0) {
+      fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+    }
+  }
+  return fd;
+}
+
+/* read(), waiting for data; -1 with sh->status STOPPED when interrupted. */
+static ssize_t read_some(sh_t *sh, int fd, int keys, void *buf, size_t len) {
+  for (;;) {
+    if (stopped(sh, keys)) {
+      return -1;
+    }
+    ssize_t n = read(fd, buf, len);
+    if (n >= 0 || errno != EAGAIN) {
+      return n;
+    }
+    fd_set set;
+    FD_ZERO(&set);
+    FD_SET(fd, &set);
+    struct timeval tv = {.tv_sec = 0, .tv_usec = 50000};
+    if (select(fd + 1, &set, NULL, NULL, &tv) < 0) {
+      usleep(50000); /* no select() there */
+    }
+  }
+}
+
 static void cmd_cat(sh_t *sh, int argc, char **argv) {
-  for (int i = 1; i < argc; i++) {
+  int keys = open_keys();
+  for (int i = 1; i < argc && sh->status != STOPPED; i++) {
     char path[PATH_MAX_];
     resolve(sh, argv[i], path, sizeof(path));
-    int fd = open(path, O_RDONLY);
+    int fd = open_in(path);
     if (fd < 0) {
       err(sh, "cat: %s: cannot open", path);
       sh->status = 1;
@@ -235,17 +301,18 @@ static void cmd_cat(sh_t *sh, int argc, char **argv) {
     }
     char buf[128];
     ssize_t n;
-    while ((n = read(fd, buf, sizeof(buf))) > 0) {
+    while ((n = read_some(sh, fd, keys, buf, sizeof(buf))) > 0) {
       macjr_tty_write(sh->tty, buf, (size_t)n);
       flush(sh);
     }
     close(fd);
   }
+  close(keys);
 }
 
 /* The file `src` to `dst`, made or replaced. 0, or -1 (said why). */
 static int copy_file(sh_t *sh, const char *src, const char *dst) {
-  int in = open(src, O_RDONLY);
+  int in = open_in(src);
   if (in < 0) {
     err(sh, "cp: %s: cannot open", src);
     return -1;
@@ -259,7 +326,8 @@ static int copy_file(sh_t *sh, const char *src, const char *dst) {
   char buf[512];
   ssize_t n;
   int r = 0;
-  while ((n = read(in, buf, sizeof(buf))) > 0) {
+  int keys = open_keys();
+  while ((n = read_some(sh, in, keys, buf, sizeof(buf))) > 0) {
     if (write(out, buf, (size_t)n) != n) {
       err(sh, "cp: %s: write failed (card full?)", dst);
       r = -1;
@@ -267,9 +335,12 @@ static int copy_file(sh_t *sh, const char *src, const char *dst) {
     }
   }
   if (n < 0) {
-    err(sh, "cp: %s: read failed", src);
-    r = -1;
+    if (sh->status != STOPPED) {
+      err(sh, "cp: %s: read failed", src);
+    }
+    r = -1; /* what was copied stays, as with Unix's cp */
   }
+  close(keys);
   close(in);
   close(out);
   return r;
@@ -804,6 +875,15 @@ static void complete(sh_t *sh, char *line, size_t *len, int room) {
   redraw(sh, line);
 }
 
+static int next_key(sh_t *sh) {
+  if (sh->n_ahead == 0) {
+    return sys_getkey();
+  }
+  int key = sh->ahead[0];
+  memmove(sh->ahead, sh->ahead + 1, (size_t)--sh->n_ahead);
+  return key;
+}
+
 /* Read a line into `line` (LINE_MAX_ bytes). False to leave the shell. */
 static bool read_line(sh_t *sh, char *line) {
   size_t len = 0;
@@ -814,7 +894,7 @@ static bool read_line(sh_t *sh, char *line) {
   line[0] = '\0';
   redraw(sh, line);
   for (;;) {
-    int key = sys_getkey();
+    int key = next_key(sh);
     bool up_down = key == KEY_MK_P_TO_X || key == KEY_MK_X_TO_P;
     if (!up_down) {
       comp.active = false; /* the candidate shown stays */
@@ -844,6 +924,12 @@ static bool read_line(sh_t *sh, char *line) {
       }
       len = 0;
       line[0] = '\0';
+      redraw(sh, line);
+    } else if (key == KEY_INTR) { /* a new prompt, the line isn't run */
+      put(sh, "^C\n");
+      len = 0;
+      line[0] = '\0';
+      at_hist = sh->n_hist;
       redraw(sh, line);
     } else if (key == 0x04) { /* ^D */
       if (len == 0) {
