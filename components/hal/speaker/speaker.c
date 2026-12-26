@@ -313,6 +313,9 @@ esp_err_t speaker_beep(uint32_t hz, uint32_t ms) {
   if (!s_request_q || hz == 0 || hz >= rate / 2) {
     return ESP_ERR_INVALID_ARG;
   }
+  if (channel_gain(SPEAKER_CH_BEEP) == 0) {
+    return ESP_OK; /* played as silence it would still hold up the PCM behind it */
+  }
   uint32_t periods = hz * ms / 1000;
   if (periods == 0) {
     periods = 1;

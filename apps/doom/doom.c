@@ -33,7 +33,9 @@
 #include "doomkeys.h"
 #include "keyboard.h"
 #include "macjr.h"
+#include "monitor.h"
 #include "platform.h"
+#include "speaker.h"
 
 #define DOOM_IWAD DOOM_DIR "/freedoom1.wad"
 
@@ -67,6 +69,32 @@ void DG_SleepMs(uint32_t ms) {
 
 uint32_t DG_GetTicksMs(void) {
   return sys_millis();
+}
+
+/* ---- the key beep ---- */
+
+/* The system's beep on every key press: volume 0 while the game runs, as it
+ * was once it ends (however it ends) or while the monitor covers it. */
+static int s_beep_volume = -1; /* what to go back to, -1: not ours now */
+
+static void beep_off(void) {
+  s_beep_volume = speaker_volume(SPEAKER_CH_BEEP);
+  speaker_set_volume(SPEAKER_CH_BEEP, 0);
+}
+
+static void beep_back(void) {
+  if (s_beep_volume >= 0 && speaker_volume(SPEAKER_CH_BEEP) == 0) { /* else someone set it meanwhile */
+    speaker_set_volume(SPEAKER_CH_BEEP, s_beep_volume);
+  }
+  s_beep_volume = -1;
+}
+
+/* The game runs on under the monitor: follow it from the key polling. */
+static void beep_update(void) {
+  bool ours = s_beep_volume >= 0;
+  if (monitor_is_open() == ours) {
+    ours ? beep_back() : beep_off();
+  }
 }
 
 /* ---- the keys ---- */
@@ -106,6 +134,7 @@ int DG_GetKey(int *pressed, unsigned char *key) {
   /* В↑ answers "quit?": Enter is the confirm key (set here, after the
    * engine has read its configuration, which could name another) */
   key_menu_confirm = KEY_ENTER;
+  beep_update();
   if (s_qhead == s_qtail) {
     for (int i = 0; i < NKEYS; i++) {
       bool down = keyboard_key_down(KEYMAP[i].board);
@@ -140,6 +169,8 @@ int main(int argc, char *argv[], macjr_tty_t *tty) {
            d->width_px, d->height_px);
     return 1;
   }
+  atexit(beep_back);
+  beep_off();
   if (!dg_video_init(d)) {
     printf("DOOM: no memory for the screen\n");
     return 1;
