@@ -486,29 +486,10 @@ int pop_fprintf(FILE *stream, const char *fmt, ...) {
 
 /* ---- the rest ---- */
 
-/* The decoder of .ogg music: never called, none of its files are in the pack */
-void *stb_vorbis_open_memory(const unsigned char *mem, int len, int *error, const void *buf) {
-  (void)mem, (void)len, (void)error, (void)buf;
-  return NULL;
-}
-
-unsigned stb_vorbis_stream_length_in_samples(void *v) {
-  (void)v;
-  return 0;
-}
-
-int stb_vorbis_get_samples_short_interleaved(void *v, int channels, short *buf, int n) {
-  (void)v, (void)channels, (void)buf, (void)n;
-  return 0;
-}
-
-int stb_vorbis_seek_start(void *v) {
-  (void)v;
-  return 0;
-}
-
-void stb_vorbis_close(void *v) {
-  (void)v;
+/* The game's way out, from the menu or from an error: which, for the log */
+_Noreturn void pop_exit(int code) {
+  log_printf("the game ended: %d\n", code);
+  exit(code);
 }
 
 /* The game's one use: "%d" */

@@ -218,11 +218,11 @@ $(OUT)/%.ELF: $$(call app_objs,$$*) $(LIBGCC) $(EXPORTS)
 #
 # The game's sources as they are, without main.c (prince/prince.c starts it)
 # and what prince/compat.h switches off (replays, screenshots, lighting) or
-# has no use yet (stb_vorbis.c: there are no .ogg files). prince/ comes
+# prince/sound.c does instead (midi.c, opl3.c, stb_vorbis.c). prince/ comes
 # first in the include path: its SDL2/SDL.h is the game's SDL. errno: see
 # homekit. No warnings: other people's code.
 POP_DIR  := ../vendor/SDLPoP/src
-POP_SRCS := $(addprefix $(POP_DIR)/, data.c menu.c midi.c opl3.c options.c seg000.c seg001.c seg002.c \
+POP_SRCS := $(addprefix $(POP_DIR)/, data.c menu.c options.c seg000.c seg001.c seg002.c \
   seg003.c seg004.c seg005.c seg006.c seg007.c seg008.c seg009.c seqtbl.c)
 POP_OBJS := $(patsubst $(POP_DIR)/%.c,$(OUT)/obj/prince/game/%.o,$(POP_SRCS))
 PRINCE_H := $(wildcard prince/*.h prince/SDL2/*.h)
@@ -234,6 +234,11 @@ $(OUT)/obj/prince/game/%.o: $(POP_DIR)/%.c $(PRINCE_H)
 # The defaults (options.c) turn the info screen on; prince.c has it off
 $(OUT)/obj/prince/game/options.o: CFLAGS += -Denable_info_screen=g_info_screen_default
 
+# The game's own sound code is in the middle of seg009.c: out of the way of
+# prince/sound.c's functions of the same names, and dropped by the linker
+$(OUT)/obj/prince/game/seg009.o: CFLAGS += $(foreach f,load_sound free_sound play_sound_from_buffer \
+  stop_sounds check_sound_playing,-D$(f)=unused_$(f))
+
 $(call app_objs,prince): CFLAGS += -D__PICOLIBC_ERRNO_FUNCTION=__errno
 $(call app_objs,prince): $(PRINCE_H)
 $(OUT)/PRINCE.ELF: $(POP_OBJS)
@@ -241,6 +246,11 @@ $(OUT)/PRINCE.ELF: $(POP_OBJS)
 # The game's data as one file, for PRINCE/prince.pak on the card
 $(OUT)/prince.pak: prince/tools/pack.py
 	python3 prince/tools/pack.py ../vendor/SDLPoP/data $@
+
+# Its music, played on the PC, for PRINCE/prince.mus on the card
+$(OUT)/prince.mus: prince/tools/music.c $(POP_DIR)/midi.c $(POP_DIR)/opl3.c
+	cc -O2 -w -std=gnu99 -I prince -I $(POP_DIR) $^ -lm -o $(OUT)/popmusic
+	$(OUT)/popmusic ../vendor/SDLPoP/data $@
 
 # ---- upython: MicroPython REPL ----
 #

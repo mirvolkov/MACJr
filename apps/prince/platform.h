@@ -13,6 +13,8 @@
 #define PRINCE_DIR "/sdcard/PRINCE"
 #define PRINCE_PAK PRINCE_DIR "/prince.pak"
 
+#define PRINCE_MUS PRINCE_DIR "/prince.mus" /* the music (tools/music.c) */
+
 #define SCREEN_W 320
 #define SCREEN_H 200
 
@@ -24,6 +26,15 @@ size_t heap_used(void);
 void heap_end(void);
 bool pack_load(void); /* false: said why on the tty */
 int log_printf(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+
+/* prince.c */
+void wait_monitor(void); /* until the system monitor closes: the game stands still */
+
+/* sound.c */
+bool sound_start(void);
+bool sound_stop(void); /* false: a task or the speaker is stuck, the memory must stay */
+void sound_hold(bool on);
+void sound_stats(void); /* to the log */
 
 /* video.c */
 bool video_start(macjr_hal_display_t *d);

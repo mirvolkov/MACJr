@@ -142,6 +142,7 @@ static void stats(void) {
              s_stats.sent, s_stats.same, (int)(s_stats.prep_us / n), (int)(s_stats.wait_us / n),
              (int)(s_stats.send_us / n), (unsigned)(heap_used() / 1024));
   memset(&s_stats, 0, sizeof s_stats);
+  sound_stats();
 }
 
 int SDL_UpdateTexture(SDL_Texture *t, const SDL_Rect *r, const void *pixels, int pitch) {
@@ -158,8 +159,7 @@ void SDL_RenderPresent(SDL_Renderer *r) {
   }
   if (monitor_is_open()) {
     s_all = true; /* it has the display; ours comes back when it closes */
-    sys_delay(10);
-    return;
+    wait_monitor();
   }
   bool all = s_all;
   if (!all && f == s_last && f->dirty_y0 >= f->dirty_y1 && s_d->frames == s_frames_seen) {

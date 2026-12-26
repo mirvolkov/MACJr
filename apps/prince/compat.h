@@ -55,6 +55,7 @@ int pop_fprintf(FILE *f, const char *fmt, ...);
 void pop_perror(const char *s);
 int pop_sscanf(const char *s, const char *fmt, ...);
 int pop_isspace(int c);
+_Noreturn void pop_exit(int code);
 extern FILE *const pop_stderr;
 
 #undef isspace
@@ -85,6 +86,8 @@ extern FILE *const pop_stderr;
 #define sscanf       pop_sscanf
 #define isspace      pop_isspace
 #define strtoimax(s, e, b) strtoll(s, e, b)
-#define getenv(n)    ((char *)"/none") /* $HOME: no such folder */
+#define exit(code)   pop_exit(code)
+/* $SDLPOP_SAVE_PATH: the saved games go to "./...", PRINCE_DIR; $HOME: no such folder */
+#define getenv(n)    ((char *)(strcmp(n, "SDLPOP_SAVE_PATH") == 0 ? "." : "/none"))
 
 #endif
