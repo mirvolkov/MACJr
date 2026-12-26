@@ -232,19 +232,22 @@ DOOM_SRCS := $(addprefix $(DOOM_DIR)/, dummy.c am_map.c doomdef.c doomstat.c dst
   p_floor.c p_inter.c p_lights.c p_map.c p_maputl.c p_mobj.c p_plats.c p_pspr.c \
   p_saveg.c p_setup.c p_sight.c p_spec.c p_switch.c p_telept.c p_tick.c p_user.c \
   r_bsp.c r_data.c r_draw.c r_main.c r_plane.c r_segs.c r_sky.c r_things.c sha1.c \
-  sounds.c statdump.c st_lib.c st_stuff.c s_sound.c tables.c v_video.c wi_stuff.c \
+  sounds.c statdump.c st_lib.c st_stuff.c s_sound.c mus2mid.c tables.c v_video.c wi_stuff.c \
   w_checksum.c w_file.c w_main.c w_wad.c z_zone.c w_file_stdc.c i_input.c)
 DOOM_OBJS := $(patsubst $(DOOM_DIR)/%.c,$(OUT)/obj/doom/engine/%.o,$(DOOM_SRCS))
-DOOM_DEFS := -DCMAP256 -DDOOMGENERIC_RESX=320 -DDOOMGENERIC_RESY=200 -D__PICOLIBC_ERRNO_FUNCTION=__errno
+DOOM_DEFS := -DCMAP256 -DFEATURE_SOUND -DDOOMGENERIC_RESX=320 -DDOOMGENERIC_RESY=200 -D__PICOLIBC_ERRNO_FUNCTION=__errno
 
 $(OUT)/obj/doom/engine/%.o: $(DOOM_DIR)/%.c
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) -std=gnu99 -w $(DOOM_DEFS) -I $(DOOM_DIR) -include doom/compat.h -c $< -o $@
+	$(CC) $(CFLAGS) -std=gnu99 -w $(DOOM_DEFS) -I $(DOOM_DIR) -I doom -include doom/compat.h -c $< -o $@
 
 $(OUT)/obj/doom/doom.o $(OUT)/obj/doom/libc.o: CFLAGS += $(DOOM_DEFS) -I $(DOOM_DIR)
-# doom/i_video.c is the engine's (its headers, its C library calls)
-$(OUT)/obj/doom/i_video.o: CFLAGS += -std=gnu99 $(DOOM_DEFS) -I $(DOOM_DIR) -include doom/compat.h
-$(DOOM_OBJS) $(OUT)/obj/doom/i_video.o: doom/compat.h
+# These are the engine's (its headers, its C library calls)
+DOOM_OWN := $(addprefix $(OUT)/obj/doom/,i_video.o sound.o r_index.o)
+$(DOOM_OWN): CFLAGS += -std=gnu99 $(DOOM_DEFS) -I $(DOOM_DIR) -include doom/compat.h
+$(DOOM_OBJS) $(DOOM_OWN): doom/compat.h
+# doom/r_index.c's R_GenerateLookup() and R_InitSpriteLumps() win over its own
+$(OUT)/obj/doom/engine/r_data.o: CFLAGS += -DWEAK_LOOKUPS
 $(OUT)/DOOM.ELF: $(DOOM_OBJS)
 
 # ---- upython: MicroPython REPL ----

@@ -14,11 +14,94 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "esp_heap_caps.h"
 #include "logdev.h"
 #include "platform.h"
 
+void *dg_malloc(size_t n);
+void dg_free(void *p);
+
 static bool space(char c) {
   return c == ' ' || c == '\t' || c == '\n' || c == '\r';
+}
+
+/* ---- memory ---- */
+
+typedef struct block {
+  struct block *next, *prev;
+  size_t size;
+  size_t pad; /* 16 bytes: what follows is as aligned as the block */
+} block_t;
+
+static block_t *s_blocks;
+
+void *dg_malloc_caps(size_t n, uint32_t caps) {
+  block_t *b = n > INT32_MAX ? NULL : heap_caps_realloc(NULL, sizeof *b + n, caps);
+  if (!b) {
+    return NULL;
+  }
+  b->size = n;
+  b->prev = NULL;
+  b->next = s_blocks;
+  if (s_blocks) {
+    s_blocks->prev = b;
+  }
+  s_blocks = b;
+  return b + 1;
+}
+
+void *dg_malloc(size_t n) {
+  return dg_malloc_caps(n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+}
+
+void *dg_calloc(size_t n, size_t size) {
+  if (size && n > INT32_MAX / size) {
+    return NULL;
+  }
+  void *p = dg_malloc(n * size);
+  return p ? memset(p, 0, n * size) : NULL;
+}
+
+void dg_free(void *p) {
+  if (!p) {
+    return;
+  }
+  block_t *b = (block_t *)p - 1;
+  if (b->prev) {
+    b->prev->next = b->next;
+  } else {
+    s_blocks = b->next;
+  }
+  if (b->next) {
+    b->next->prev = b->prev;
+  }
+  heap_caps_free(b);
+}
+
+void *dg_realloc(void *p, size_t n) {
+  void *q = dg_malloc(n);
+  if (q && p) {
+    size_t old = ((block_t *)p - 1)->size;
+    memcpy(q, p, old < n ? old : n);
+    dg_free(p);
+  }
+  return q;
+}
+
+char *dg_strdup(const char *s) {
+  size_t n = strlen(s) + 1;
+  char *p = dg_malloc(n);
+  return p ? memcpy(p, s, n) : NULL;
+}
+
+void heap_end(void) {
+  block_t *b = s_blocks;
+  s_blocks = NULL;
+  while (b) {
+    block_t *next = b->next;
+    heap_caps_free(b);
+    b = next;
+  }
 }
 
 /* ---- paths ---- */
@@ -145,7 +228,7 @@ FILE *dg_fopen(const char *path, const char *mode) {
   if (fd < 0) {
     return NULL;
   }
-  dg_file_t *f = malloc(sizeof *f);
+  dg_file_t *f = dg_malloc(sizeof *f);
   if (!f) {
     close(fd);
     errno = ENOMEM;
@@ -162,7 +245,7 @@ int dg_fclose(FILE *stream) {
     return 0;
   }
   int r = close(f->fd);
-  free(f);
+  dg_free(f);
   return r;
 }
 

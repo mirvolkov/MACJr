@@ -13,6 +13,9 @@
  * the agreed exceptions to console-only apps: it draws on the display HAL;
  * a display smaller than 320x200 (an EXPLORER window) is refused.
  *
+ * The sound, effects and music, is sound.c's and music.c's; r_index.c makes
+ * the start short.
+ *
  * The keys (keyboard_key_down(), polled: the engine needs to know when a
  * key is let go):
  *   5 / 2   forward / back (menu: up / down)
@@ -32,6 +35,7 @@
 #include "doomgeneric.h"
 #include "doomkeys.h"
 #include "keyboard.h"
+#include "logdev.h"
 #include "macjr.h"
 #include "monitor.h"
 #include "platform.h"
@@ -158,6 +162,15 @@ int DG_GetKey(int *pressed, unsigned char *key) {
 
 /* ---- the program ---- */
 
+/* However the game ends: its tasks first, then what they used */
+static void end(void) {
+  beep_back();
+  bool quiet = sound_stop();
+  if (video_stop() && quiet) {
+    heap_end();
+  }
+}
+
 int main(int argc, char *argv[], macjr_tty_t *tty) {
   macjr_hal_display_t *d = macjr_tty_display(tty);
   if (!d || !d->blit_xrgb8888) {
@@ -169,7 +182,7 @@ int main(int argc, char *argv[], macjr_tty_t *tty) {
            d->width_px, d->height_px);
     return 1;
   }
-  atexit(beep_back);
+  atexit(end);
   beep_off();
   if (!dg_video_init(d)) {
     printf("DOOM: no memory for the screen\n");
@@ -201,7 +214,9 @@ int main(int argc, char *argv[], macjr_tty_t *tty) {
   myargc = n;
   myargv = args;
   M_FindResponseFile();
+  uint32_t t0 = sys_millis();
   D_DoomMain(); /* the setup and the first tic */
+  log_write(LOG_INFO, "doom", "started in %u ms", (unsigned)(sys_millis() - t0));
   for (;;) {
     doomgeneric_Tick(); /* the game ends through exit() */
   }

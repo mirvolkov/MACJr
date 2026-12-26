@@ -130,17 +130,22 @@ static void sender(void *arg) {
   vTaskDelete(NULL);
 }
 
-/* Stop the sender after the frame it is on (the program's end, however it
- * ends: atexit). */
-static void sender_stop(void) {
+/* Stop the sender after the frame it is on; false if it won't. */
+bool video_stop(void) {
   if (!s_running) {
-    return;
+    return true;
   }
-  s_running = false;
   xSemaphoreTake(s_idle, pdMS_TO_TICKS(1000)); /* the frame it is on */
   s_stop = true;
   xSemaphoreGive(s_go);
-  xSemaphoreTake(s_idle, pdMS_TO_TICKS(1000)); /* and it is gone */
+  if (xSemaphoreTake(s_idle, pdMS_TO_TICKS(1000)) != pdTRUE) {
+    return false;
+  }
+  s_running = false;
+  vTaskDelay(pdMS_TO_TICKS(5)); /* past its last line */
+  vSemaphoreDelete(s_idle);
+  vSemaphoreDelete(s_go);
+  return true;
 }
 
 /* ---- set up (doom.c, before the engine starts) ---- */
@@ -150,8 +155,8 @@ bool dg_video_init(macjr_hal_display_t *d) {
   s_ox = (d->width_px - W) / 2 & ~7; /* x a multiple of 8: the HAL's vector path */
   s_oy = (d->height_px - H) / 2;
   /* 16-byte aligned by hand: heap_caps_aligned_alloc isn't exported */
-  void *band = heap_caps_realloc(NULL, (size_t)W * BAND * 4 + 16, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-  s_shot = heap_caps_realloc(NULL, (size_t)W * H, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  void *band = dg_malloc_caps((size_t)W * BAND * 4 + 16, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+  s_shot = dg_malloc_caps((size_t)W * H, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
   s_go = xSemaphoreCreateBinary();
   s_idle = xSemaphoreCreateBinary();
   if (!band || !s_shot || !s_go || !s_idle) {
@@ -163,7 +168,6 @@ bool dg_video_init(macjr_hal_display_t *d) {
     return false;
   }
   s_running = true;
-  atexit(sender_stop);
   return true;
 }
 
@@ -171,7 +175,7 @@ bool dg_video_init(macjr_hal_display_t *d) {
 
 void I_InitGraphics(void) {
   /* the screen in internal SRAM if there is room, else the zone */
-  I_VideoBuffer = heap_caps_realloc(NULL, (size_t)W * H, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+  I_VideoBuffer = dg_malloc_caps((size_t)W * H, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
   if (!I_VideoBuffer) {
     printf("I_InitGraphics: no internal RAM for the screen, using PSRAM\n");
     I_VideoBuffer = (byte *)Z_Malloc(W * H, PU_STATIC, NULL);
@@ -182,7 +186,7 @@ void I_InitGraphics(void) {
 }
 
 void I_ShutdownGraphics(void) {
-  sender_stop();
+  /* the program's end does it (doom.c) */
 }
 
 void I_FinishUpdate(void) {
@@ -213,6 +217,7 @@ void I_FinishUpdate(void) {
     printf("video: %d fps: engine %d ms/frame, waiting for the sender %d, sending %d\n",
               (int)(70LL * 1000000 / (t_all ? t_all : 1)), (int)((t_all - t_wait) / 70000),
               (int)(t_wait / 70000), (int)(t_send / 70000));
+    sound_stats();
     n = 0;
     t_all = t_wait = t_send = 0;
   }

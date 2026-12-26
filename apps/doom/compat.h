@@ -12,6 +12,8 @@
  *   console   printf() and the rest go to the system log (cat
  *             /sdcard/LOG/doom.LOG), not the tty, whose text would be drawn
  *             over the game
+ *   memory    malloc() and the rest: PSRAM, on a list, so that all of it goes
+ *             back when the game ends (the kernel doesn't track a program's)
  */
 #ifndef DOOM_COMPAT_H
 #define DOOM_COMPAT_H
@@ -41,6 +43,11 @@ int dg_rename(const char *from, const char *to);
 int dg_mkdir(const char *path, mode_t mode);
 int dg_sscanf(const char *str, const char *fmt, ...);
 int dg_system(const char *cmd);
+void *dg_malloc(size_t n);
+void *dg_calloc(size_t n, size_t size);
+void *dg_realloc(void *p, size_t n);
+void dg_free(void *p);
+char *dg_strdup(const char *s);
 extern FILE *const dg_stdout;
 extern FILE *const dg_stderr;
 
@@ -67,5 +74,16 @@ extern FILE *const dg_stderr;
 #define mkdir    dg_mkdir
 #define sscanf   dg_sscanf
 #define system   dg_system
+#define malloc   dg_malloc
+#define calloc   dg_calloc
+#define realloc  dg_realloc
+#define free     dg_free
+#undef strdup
+#define strdup   dg_strdup
+
+#ifdef WEAK_LOOKUPS /* r_data.c: r_index.c's win over its own */
+#pragma weak R_GenerateLookup
+#pragma weak R_InitSpriteLumps
+#endif
 
 #endif
