@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Pack SDLPoP's game data into the one file PRINCE.ELF reads.
+"""Pack SDLPoP's game data into the one file PRINCE_OF_PERSIA.ELF reads.
 
     pack.py [DATA_DIR] [OUT]     vendor/SDLPoP/data -> build/prince.pak
 

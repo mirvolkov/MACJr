@@ -1,5 +1,5 @@
 /*
- * The part of SDL2 that SDLPoP (vendor/SDLPoP) uses, for MacJr: apps/prince/sdl.c
+ * The part of SDL2 that SDLPoP (vendor/SDLPoP) uses, for MacJr: apps/prince_of_persia/sdl.c
  * and video.c implement it. Not SDL's code, only its names.
  *
  * Surfaces are of two kinds: 8-bit with a palette (sprites) and 32-bit
@@ -122,7 +122,7 @@ extern char g_sdl_dummy; /* what the opaque pointers point to */
 #define SDL_INIT_HAPTIC         0
 #define SDL_Init(f)          0
 #define SDL_InitSubSystem(f) 0
-#define SDL_Quit()           ((void)0) /* atexit() cleans up (prince.c) */
+#define SDL_Quit()           ((void)0) /* atexit() cleans up (prince_of_persia.c) */
 #define SDL_HINT_RENDER_SCALE_QUALITY ""
 #define SDL_HINT_RENDER_VSYNC ""
 #define SDL_SetHint(n, v) ((void)0)

@@ -1,5 +1,5 @@
 /*
- * PRINCE.ELF -- Prince of Persia: SDLPoP (GPL-3, vendor/SDLPoP, as it is) on
+ * PRINCE_OF_PERSIA.ELF -- Prince of Persia: SDLPoP (GPL-3, vendor/SDLPoP, as it is) on
  * the board's display and MK-52 keys. SDL2/SDL.h, sdl.c and video.c stand in
  * for SDL, sound.c for its audio, compat.h and libc.c for what the firmware's C library lacks.
  *
@@ -279,14 +279,14 @@ static void end(void) {
 int main(int argc, char *argv[], macjr_tty_t *tty) {
   macjr_hal_display_t *d = macjr_tty_display(tty);
   if (!d || !d->blit_xrgb8888 || d->width_px < SCREEN_W || d->height_px < SCREEN_H) {
-    printf("PRINCE needs the board's display, %dx%d or larger\n", SCREEN_W, SCREEN_H);
+    printf("PRINCE_OF_PERSIA needs the board's display, %dx%d or larger\n", SCREEN_W, SCREEN_H);
     return 1;
   }
   atexit(end);
   beep_off();
 
   /* argv[0]: the game takes its folder from it, "." (PRINCE_DIR, compat.h) */
-  static char *args[16] = {"./prince"};
+  static char *args[16] = {"./prince_of_persia"};
   int n = 1;
   for (int i = 1; i < argc && n < 15; i++) {
     if (strcmp(argv[i], "-stats") == 0) {
@@ -301,7 +301,7 @@ int main(int argc, char *argv[], macjr_tty_t *tty) {
   }
   log_printf("prince.pak: read in %d ms\n", (int)((esp_timer_get_time() - t0) / 1000));
   if (!video_start(d)) {
-    printf("PRINCE: no memory for the screen\n");
+    printf("PRINCE_OF_PERSIA: no memory for the screen\n");
     return 1;
   }
   if (!sound_start()) {

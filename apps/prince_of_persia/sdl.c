@@ -1,6 +1,6 @@
 /*
  * SDL for the game: surfaces, blits and streams (SDL2/SDL.h says what is
- * there). The display side is video.c, the keys and the clock prince.c.
+ * there). The display side is video.c, the keys and the clock prince_of_persia.c.
  */
 #include <stdio.h>
 #include <string.h>

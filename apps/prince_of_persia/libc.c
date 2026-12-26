@@ -209,7 +209,7 @@ static bool pack_check(size_t size) {
 bool pack_load(void) {
   int fd = open(PRINCE_PAK, O_RDONLY);
   if (fd < 0) {
-    printf("No %s on the card: make it with apps/prince/tools/pack.py\n", PRINCE_PAK);
+    printf("No %s on the card: make it with apps/prince_of_persia/tools/pack.py\n", PRINCE_PAK);
     return false;
   }
   off_t size = lseek(fd, 0, SEEK_END);

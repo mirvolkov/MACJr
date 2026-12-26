@@ -27,7 +27,7 @@ void heap_end(void);
 bool pack_load(void); /* false: said why on the tty */
 int log_printf(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 
-/* prince.c */
+/* prince_of_persia.c */
 void wait_monitor(void); /* until the system monitor closes: the game stands still */
 
 /* sound.c */
