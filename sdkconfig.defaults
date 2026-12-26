@@ -41,6 +41,9 @@ CONFIG_BOOTLOADER_SKIP_VALIDATE_IN_DEEP_SLEEP=y
 # writes into them while the cache holds the same lines, and the PSRAM heap
 # metadata got corrupted (malloc hanging forever, IWDT reset).
 # CONFIG_FATFS_ALLOC_PREFER_EXTRAM is not set
+# lseek() in a file open for reading only: from a table of its clusters
+# instead of following the FAT from the start (70 ms far into 28 MB).
+CONFIG_FATFS_USE_FASTSEEK=y
 # Flash runs in DIO. QIO was switched off while hunting the PSRAM heap hang
 # above; that hang also happened in DIO, so QIO was not its cause.
 

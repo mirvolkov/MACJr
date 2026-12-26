@@ -13,8 +13,8 @@
 
 /*
  * Low-level ST7789 SPI panel driver: brings up SPI3 + the panel, and exposes
- * an asynchronous blit (lcd_blit_async) plus lcd_wait(), so display_hal.c can
- * fill one row buffer while DMA is still sending the other.
+ * an asynchronous blit (lcd_blit_async) plus lcd_wait(): display_hal.c waits
+ * for each transfer before it touches the row buffer again.
  */
 
 // Pin definitions (ESP32-S3, ST7789)

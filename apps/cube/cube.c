@@ -315,7 +315,7 @@ int main(int argc, char *argv[], macjr_tty_t *tty) {
   /* One band of BAND rows, in internal SRAM where the vector unit stores at
    * full speed (PSRAM would make the stores wait on the cache): the status
    * line and the cube are drawn a band at a time, and each band handed to
-   * the display HAL, whose DMA sends it while the next one is drawn. */
+   * the display HAL, which converts it and sends it by DMA. */
   size_t band_size = (size_t)w * BAND * 4 + 16;
   void *raw = heap_caps_realloc(NULL, band_size, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
   if (!raw) {

@@ -68,8 +68,9 @@
  * blocking call --
  * read(), select(), the delays, sys_getkey(), wait() -- which wait in
  * slices of SIG_POLL_MS and check in between, and cleans up like any
- * other ending. One that hasn't ended KILL_GRACE_MS later and isn't
- * blocked in a firmware call is computing in a loop: the kernel task
+ * other ending, or before its next call on a file. One that hasn't ended
+ * KILL_GRACE_MS later and isn't blocked in a firmware call or inside one on
+ * a file is computing in a loop: the kernel task
  * deletes its task where it stands and cleans up for it (children first)
  * -- unless it has already ended and is cleaning up (`ending`), which can
  * take longer than that. F and Cx pressed together kill the active
@@ -235,6 +236,9 @@ typedef struct {
    * longer than KILL_GRACE_MS, and a task deleted in the middle of that
    * leaves the card lock or the TinyUSB stop half done. */
   volatile bool ending;
+  /* It is inside a file call (io_begin()): no forced kill either, a task
+   * deleted in the middle of a transfer leaves the card stuck. */
+  volatile bool in_io;
 } proc_t;
 
 /* A terminal: the board's (TERM_BOARD, any tty not added) or a remote one. */
@@ -679,6 +683,47 @@ static void delay_ticks(TickType_t ticks) {
   }
 }
 
+/* File calls run one priority up. At EXEC_PRIORITY a program shares the CPU
+ * with the idle task as an equal, so when a transfer it waits for is done
+ * (each sector of the card is one) it got the CPU back only at the next
+ * tick: 0.23 MB/s from a card that gives 1.5. The idle task still runs in
+ * those waits, so the watchdog is fed. Not for tasks the program made with
+ * a priority of their own.
+ *
+ * A killed process ends here, before the call: one that only reads files
+ * has no other place to, and must not be deleted in the middle of one. */
+static bool io_begin(void) {
+  proc_t *p = current();
+  if (p && !p->ending) {
+    p->in_io = true; /* first: from here on the kernel leaves it alone */
+    if (killed(p)) {
+      p->in_io = false;
+      sys_exit(EXEC_KILLED);
+    }
+  }
+  if (uxTaskPriorityGet(NULL) != EXEC_PRIORITY) {
+    return false;
+  }
+  vTaskPrioritySet(NULL, EXEC_PRIORITY + 1);
+  return true;
+}
+
+static void io_end(bool raised) {
+  if (raised) {
+    vTaskPrioritySet(NULL, EXEC_PRIORITY);
+  }
+  proc_t *p = current();
+  if (p) {
+    p->in_io = false;
+  }
+}
+
+/* A file, not a device: only its calls never wait for anyone but the disk */
+static bool is_file(int fd) {
+  struct stat st;
+  return fstat(fd, &st) == 0 && S_ISREG(st.st_mode);
+}
+
 /* open() for a process: EMFILE once it has MAX_FDS open (a descriptor it
  * isn't known to have would outlive it, and couldn't be handed over). */
 int exec_open(const char *path, int flags, int mode) {
@@ -688,7 +733,12 @@ int exec_open(const char *path, int flags, int mode) {
     path = keyboard_source_path(s_terms[p->term].src, src); /* its terminal's keys */
   }
   bool kbd = p && path && strncmp(path, KBD_DEV_PATH, strlen(KBD_DEV_PATH)) == 0;
+  bool file = path && strncmp(path, "/dev/", 5) != 0;
+  bool raised = file && io_begin();
   int fd = open(path, flags, mode);
+  if (file) {
+    io_end(raised);
+  }
   if (fd >= 0 && !fd_track(fd, true)) {
     close(fd);
     errno = EMFILE;
@@ -742,12 +792,34 @@ ssize_t exec_read(int fd, void *buf, size_t len) {
     return read(fd, buf, len);
   }
   wait_readable(fd);
-  return read(fd, buf, len);
+  if (!is_file(fd)) {
+    return read(fd, buf, len);
+  }
+  bool raised = io_begin();
+  ssize_t n = read(fd, buf, len);
+  io_end(raised);
+  return n;
 }
 
 ssize_t exec_write(int fd, const void *buf, size_t len) {
   int std = std_of(fd);
-  return write(std >= 0 ? std : fd, buf, len);
+  if (std >= 0 || !is_file(fd)) {
+    return write(std >= 0 ? std : fd, buf, len);
+  }
+  bool raised = io_begin();
+  ssize_t n = write(fd, buf, len);
+  io_end(raised);
+  return n;
+}
+
+off_t exec_lseek(int fd, off_t off, int whence) {
+  if (!is_file(fd)) {
+    return lseek(fd, off, whence);
+  }
+  bool raised = io_begin(); /* a far one reads the FAT */
+  off_t at = lseek(fd, off, whence);
+  io_end(raised);
+  return at;
 }
 
 /* ---- stdio on the program's tty -------------------------------------- */
@@ -953,10 +1025,13 @@ void exec_vTaskDeleteWithCaps(TaskHandle_t task) {
   vTaskDeleteWithCaps(task);
 }
 
+static void (*s_kill_cleanup)(void *task); /* exec_set_kill_cleanup() */
+
 /* The tasks `p` started that are still there: deleted, before its code
  * goes. A program stops its tasks itself (in an atexit() handler); this is
  * for one that didn't, or was killed: a task deleted in the middle of a
- * call may leave a lock of that call taken. */
+ * call may leave a lock of that call taken -- the display's is handed back
+ * (s_kill_cleanup), as for the program's own task. */
 static void threads_end(proc_t *p) {
   for (int t = 0; t < MAX_THREADS; t++) {
     lock();
@@ -972,6 +1047,9 @@ static void threads_end(proc_t *p) {
       vTaskDeleteWithCaps(h);
     } else {
       vTaskDelete(h);
+    }
+    if (s_kill_cleanup) {
+      s_kill_cleanup(h); /* a drawing task deleted mid-frame: the panel's lock back */
     }
   }
 }
@@ -1378,8 +1456,6 @@ static void system_release(void) {
 /* Called with a deleted task's handle so a firmware resource it may have
  * held at the instant of deletion can be handed back (the display draw lock:
  * display_hal's macjr_display_abandon, wired in by main). NULL until set. */
-static void (*s_kill_cleanup)(void *task);
-
 void exec_set_kill_cleanup(void (*cb)(void *task)) {
   s_kill_cleanup = cb;
 }
@@ -1548,7 +1624,7 @@ static void kernel_task(void *arg) {
       lock();
       bool stuck = p->state == P_RUN && killed(p) && !p->ending && p->task &&
                    now - p->kill_us > KILL_GRACE_MS * 1000LL && live_children(p) == 0 &&
-                   eTaskGetState(p->task) != eBlocked;
+                   !p->in_io && eTaskGetState(p->task) != eBlocked;
       unlock();
       if (stuck) {
         force_kill(p);

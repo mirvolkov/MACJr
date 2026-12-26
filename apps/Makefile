@@ -214,6 +214,42 @@ $(OUT)/%.ELF: $$(call app_objs,$$*) $(LIBGCC) $(EXPORTS)
 	@python3 tools/checkelf.py $(CROSS)readelf $@ $(EXPORTS) || { rm -f $@; exit 1; }
 	@echo "$@: $$(wc -c < $@) bytes"
 
+# ---- doom: DOOM (vendor/doomgeneric, GPL-2) ----
+#
+# The engine's sources as doomgeneric's own Makefile lists them, without
+# its platform files (doomgeneric_*.c, doomgeneric.c, i_video.c):
+# doom/doom.c and doom/i_video.c are MacJr's. CMAP256 at 320x200: the
+# engine hands over 8-bit pixels and its palette. Old C (an enum named
+# boolean with false/true), so gnu99 and no warnings.
+# errno: see homekit. doom/compat.h (included first) turns the C library
+# calls the firmware lacks into doom/libc.c's.
+DOOM_DIR  := ../vendor/doomgeneric/doomgeneric
+DOOM_SRCS := $(addprefix $(DOOM_DIR)/, dummy.c am_map.c doomdef.c doomstat.c dstrings.c \
+  d_event.c d_items.c d_iwad.c d_loop.c d_main.c d_mode.c d_net.c f_finale.c f_wipe.c \
+  g_game.c hu_lib.c hu_stuff.c info.c i_cdmus.c i_endoom.c i_joystick.c i_scale.c \
+  i_sound.c i_system.c i_timer.c memio.c m_argv.c m_bbox.c m_cheat.c m_config.c \
+  m_controls.c m_fixed.c m_menu.c m_misc.c m_random.c p_ceilng.c p_doors.c p_enemy.c \
+  p_floor.c p_inter.c p_lights.c p_map.c p_maputl.c p_mobj.c p_plats.c p_pspr.c \
+  p_saveg.c p_setup.c p_sight.c p_spec.c p_switch.c p_telept.c p_tick.c p_user.c \
+  r_bsp.c r_data.c r_draw.c r_main.c r_plane.c r_segs.c r_sky.c r_things.c sha1.c \
+  sounds.c statdump.c st_lib.c st_stuff.c s_sound.c mus2mid.c tables.c v_video.c wi_stuff.c \
+  w_checksum.c w_file.c w_main.c w_wad.c z_zone.c w_file_stdc.c i_input.c)
+DOOM_OBJS := $(patsubst $(DOOM_DIR)/%.c,$(OUT)/obj/doom/engine/%.o,$(DOOM_SRCS))
+DOOM_DEFS := -DCMAP256 -DFEATURE_SOUND -DDOOMGENERIC_RESX=320 -DDOOMGENERIC_RESY=200 -D__PICOLIBC_ERRNO_FUNCTION=__errno
+
+$(OUT)/obj/doom/engine/%.o: $(DOOM_DIR)/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -std=gnu99 -w $(DOOM_DEFS) -I $(DOOM_DIR) -I doom -include doom/compat.h -c $< -o $@
+
+$(OUT)/obj/doom/doom.o $(OUT)/obj/doom/libc.o: CFLAGS += $(DOOM_DEFS) -I $(DOOM_DIR)
+# These are the engine's (its headers, its C library calls)
+DOOM_OWN := $(addprefix $(OUT)/obj/doom/,i_video.o sound.o r_index.o)
+$(DOOM_OWN): CFLAGS += -std=gnu99 $(DOOM_DEFS) -I $(DOOM_DIR) -include doom/compat.h
+$(DOOM_OBJS) $(DOOM_OWN): doom/compat.h
+# doom/r_index.c's R_GenerateLookup() and R_InitSpriteLumps() win over its own
+$(OUT)/obj/doom/engine/r_data.o: CFLAGS += -DWEAK_LOOKUPS
+$(OUT)/DOOM.ELF: $(DOOM_OBJS)
+
 # ---- upython: MicroPython REPL ----
 #
 # The embed package (micropython_embed/) is compiled with its own flags:

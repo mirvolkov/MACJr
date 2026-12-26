@@ -47,7 +47,8 @@ void speaker_deinit(void);
 /* Queue a sine beep of `hz` for about `ms` (whole periods, so it starts
  * and ends at zero: no click), at a quiet fixed level. Returns at once;
  * the tone is generated at the current sample rate into its own buffer,
- * freed once played. Plays on SPEAKER_CH_BEEP. */
+ * freed once played. Plays on SPEAKER_CH_BEEP; nothing is queued while
+ * that is at 0 or muted. */
 esp_err_t speaker_beep(uint32_t hz, uint32_t ms);
 
 /*
