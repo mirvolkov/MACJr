@@ -250,6 +250,48 @@ $(DOOM_OBJS) $(DOOM_OWN): doom/compat.h
 $(OUT)/obj/doom/engine/r_data.o: CFLAGS += -DWEAK_LOOKUPS
 $(OUT)/DOOM.ELF: $(DOOM_OBJS)
 
+# ---- prince_of_persia: Prince of Persia (vendor/SDLPoP, GPL-3) ----
+#
+# The game's sources as they are, without main.c (prince_of_persia/prince_of_persia.c starts it)
+# and what prince_of_persia/compat.h switches off (replays, screenshots, lighting) or
+# prince_of_persia/sound.c does instead (midi.c, opl3.c, stb_vorbis.c). prince_of_persia/ comes
+# first in the include path: its SDL2/SDL.h is the game's SDL. errno: see
+# homekit. No warnings: other people's code.
+POP_DIR  := ../vendor/SDLPoP/src
+POP_SRCS := $(addprefix $(POP_DIR)/, data.c menu.c options.c seg000.c seg001.c seg002.c \
+  seg003.c seg004.c seg005.c seg006.c seg007.c seg008.c seg009.c seqtbl.c)
+POP_OBJS := $(patsubst $(POP_DIR)/%.c,$(OUT)/obj/prince_of_persia/game/%.o,$(POP_SRCS))
+PRINCE_H := $(wildcard prince_of_persia/*.h prince_of_persia/SDL2/*.h)
+
+$(OUT)/obj/prince_of_persia/game/%.o: $(POP_DIR)/%.c $(PRINCE_H)
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -std=gnu99 -w -D__PICOLIBC_ERRNO_FUNCTION=__errno -I prince_of_persia -I $(POP_DIR) -include prince_of_persia/compat.h -c $< -o $@
+
+# The defaults (options.c) turn the info screen on; prince_of_persia.c has it off
+$(OUT)/obj/prince_of_persia/game/options.o: CFLAGS += -Denable_info_screen=g_info_screen_default
+
+# The game's own sound code is in the middle of seg009.c: out of the way of
+# prince_of_persia/sound.c's functions of the same names, and dropped by the linker
+$(OUT)/obj/prince_of_persia/game/seg009.o: CFLAGS += $(foreach f,load_sound free_sound play_sound_from_buffer \
+  stop_sounds check_sound_playing,-D$(f)=unused_$(f))
+# and prince_of_persia/fade.c's fade steps win over its own
+$(OUT)/obj/prince_of_persia/game/seg009.o: CFLAGS += -DWEAK_FADES
+
+$(call app_objs,prince_of_persia): CFLAGS += -D__PICOLIBC_ERRNO_FUNCTION=__errno
+$(call app_objs,prince_of_persia): $(PRINCE_H)
+# The one file of the port that works with the game's own types
+$(OUT)/obj/prince_of_persia/fade.o: CFLAGS += -std=gnu99 -w -I prince_of_persia -I $(POP_DIR) -include prince_of_persia/compat.h
+$(OUT)/PRINCE_OF_PERSIA.ELF: $(POP_OBJS)
+
+# The game's data as one file, for PRINCE/prince.pak on the card
+$(OUT)/prince.pak: prince_of_persia/tools/pack.py
+	python3 prince_of_persia/tools/pack.py ../vendor/SDLPoP/data $@
+
+# Its music, played on the PC, for PRINCE/prince.mus on the card
+$(OUT)/prince.mus: prince_of_persia/tools/music.c $(POP_DIR)/midi.c $(POP_DIR)/opl3.c
+	cc -O2 -w -std=gnu99 -I prince_of_persia -I $(POP_DIR) $^ -lm -o $(OUT)/popmusic
+	$(OUT)/popmusic ../vendor/SDLPoP/data $@
+
 # ---- upython: MicroPython REPL ----
 #
 # The embed package (micropython_embed/) is compiled with its own flags:

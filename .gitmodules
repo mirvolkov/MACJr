@@ -16,3 +16,6 @@
 [submodule "vendor/doomgeneric"]
 	path = vendor/doomgeneric
 	url = https://github.com/ozkl/doomgeneric.git
+[submodule "vendor/SDLPoP"]
+	path = vendor/SDLPoP
+	url = https://github.com/NagyD/SDLPoP.git
