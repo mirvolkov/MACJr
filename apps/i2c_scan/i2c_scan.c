@@ -8,12 +8,13 @@
  *     what the navigator starts it with (MACJR_PARAMS); in sh it just
  *     prints and returns.
  *
- *   0x20: 20 -- -- -- -- -- -- --
+ *   0x20: 0x20   --   --   --   --   --   --   --
  *
  * A green number: a chip is at that address (7 bits). One the firmware
  * runs itself (the keyboard's) counts without being asked: /dev/i2c says
  * EBUSY. --: nobody.
- * 16 addresses a row where they fit, 8 on the board's panel.
+ * 16 addresses a row where they fit, else 8. The board's panel has no room
+ * for gaps between them: there neighbours differ in the shade of green.
  *
  * Exits 0, or 1 when the bus can't be scanned.
  */
@@ -36,7 +37,13 @@ MACJR_PARAMS("-w\tScan the bus");
 #define FIRST 0x08 /* the addresses below and from END on are reserved */
 #define END   0x78
 
-static int scan(int per_row) {
+#define LABEL 5 /* "0x20:" */
+#define CELL  4 /* "0x20" */
+
+static int scan(int cols) {
+  int per_row = cols > LABEL + 16 * (CELL + 1) ? 16 : 8;
+  bool gaps = cols > LABEL + per_row * (CELL + 1);
+  const char *gap = gaps ? " " : "";
   int fd = open(DEV, O_RDWR);
   if (fd < 0) {
     printf("i2c_scan: %s: %s\n", DEV, strerror(errno));
@@ -45,16 +52,17 @@ static int scan(int per_row) {
   int found = 0;
   for (int addr = FIRST - FIRST % per_row; addr < END; addr++) {
     if (addr % per_row == 0) {
-      printf("%s\x1b[90m0x%02x:\x1b[0m", addr >= per_row && addr > FIRST ? "\n" : "", addr);
+      printf("%s\x1b[90m0x%02x:\x1b[0m%s", addr >= per_row && addr > FIRST ? "\n" : "", addr,
+             gaps ? "" : " ");
     }
     if (addr < FIRST) {
-      printf("   ");
+      printf("%s    ", gap);
     } else if ((ioctl(fd, I2C_SLAVE, addr) < 0 && errno == EBUSY) ||
                i2c_smbus_write_quick(fd, I2C_SMBUS_WRITE) == 0) {
       found++;
-      printf(" \x1b[92m%02x\x1b[0m", addr);
+      printf("%s\x1b[%dm0x%02x\x1b[0m", gap, gaps || addr % 2 == 0 ? 92 : 32, addr);
     } else if (errno == ENXIO) {
-      printf(" \x1b[90m--\x1b[0m");
+      printf("%s\x1b[90m  --\x1b[0m", gap);
     } else { /* the bus itself: a line held low, no pull-ups */
       printf("\ni2c_scan: %s\n", strerror(errno));
       close(fd);
@@ -72,7 +80,7 @@ int main(int argc, char *argv[], macjr_tty_t *tty) {
     printf("usage: i2c_scan [-w]\n");
     return 2;
   }
-  int status = scan(macjr_tty_cols(tty) >= 5 + 16 * 3 ? 16 : 8);
+  int status = scan(macjr_tty_cols(tty));
   if (wait) {
     printf("  \x1b[90many key\x1b[0m");
     sys_getkey();
