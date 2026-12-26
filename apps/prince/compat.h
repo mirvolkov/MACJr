@@ -90,4 +90,9 @@ extern FILE *const pop_stderr;
 /* $SDLPOP_SAVE_PATH: the saved games go to "./...", PRINCE_DIR; $HOME: no such folder */
 #define getenv(n)    ((char *)(strcmp(n, "SDLPOP_SAVE_PATH") == 0 ? "." : "/none"))
 
+#ifdef WEAK_FADES /* seg009.c: fade.c has its own */
+#pragma weak fade_in_frame
+#pragma weak fade_out_frame
+#endif
+
 #endif

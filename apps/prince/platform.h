@@ -39,6 +39,11 @@ void sound_stats(void); /* to the log */
 /* video.c */
 bool video_start(macjr_hal_display_t *d);
 bool video_stop(void); /* false: the sender is stuck, its memory must stay */
+struct SDL_Surface;
+/* Show `s` with each colour less `by`, down to 0. In the levels it is only 192
+ * rows high: the rest is `below`'s, as it is. */
+void video_fade(struct SDL_Surface *s, int by, struct SDL_Surface *below);
+void video_wait(void); /* until the display has it, and `s` may change */
 extern bool g_video_stats; /* frame times to the log, every ten seconds */
 
 #endif

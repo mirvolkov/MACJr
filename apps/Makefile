@@ -238,9 +238,13 @@ $(OUT)/obj/prince/game/options.o: CFLAGS += -Denable_info_screen=g_info_screen_d
 # prince/sound.c's functions of the same names, and dropped by the linker
 $(OUT)/obj/prince/game/seg009.o: CFLAGS += $(foreach f,load_sound free_sound play_sound_from_buffer \
   stop_sounds check_sound_playing,-D$(f)=unused_$(f))
+# and prince/fade.c's fade steps win over its own
+$(OUT)/obj/prince/game/seg009.o: CFLAGS += -DWEAK_FADES
 
 $(call app_objs,prince): CFLAGS += -D__PICOLIBC_ERRNO_FUNCTION=__errno
 $(call app_objs,prince): $(PRINCE_H)
+# The one file of the port that works with the game's own types
+$(OUT)/obj/prince/fade.o: CFLAGS += -std=gnu99 -w -I prince -I $(POP_DIR) -include prince/compat.h
 $(OUT)/PRINCE.ELF: $(POP_OBJS)
 
 # The game's data as one file, for PRINCE/prince.pak on the card

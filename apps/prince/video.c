@@ -11,6 +11,7 @@
 #include <string.h>
 
 #include "SDL2/SDL.h"
+#include "esp_heap_caps.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -47,6 +48,31 @@ static struct {
   volatile int64_t send_us;
 } s_stats;
 
+/* A step of a fade: the game's core makes each band, darker than the game's
+ * picture, in one of two buffers in internal RAM, while the sender is at the
+ * band before in the other. s_shot is not what the display shows then. */
+static bool s_fade;                /* the frame comes in s_band, not in s_shot */
+static uint32_t *s_band[2];        /* 16 rows each; NULL: no room, fades go through s_shot */
+static SemaphoreHandle_t s_made[2]; /* the buffer has a band to send */
+static SemaphoreHandle_t s_sent[2]; /* it may be filled */
+
+static void darken(uint32_t *q, const uint32_t *p, int n, uint32_t by) {
+  uint32_t by_rb = by << 16 | by;
+  uint32_t last = 0, dark = 0; /* neighbours are mostly alike */
+  for (int i = 0; i < n; i++) {
+    uint32_t c = p[i] & 0xFFFFFF;
+    if (c != last) {
+      last = c;
+      /* the bit above each colour stays set where the subtraction didn't
+       * go below 0; where it did, the colour is 0 */
+      uint32_t rb = ((c & 0xFF00FF) | 0x1000100) - by_rb;
+      uint32_t g = ((c >> 8 & 0xFF) | 0x100) - by;
+      dark = (rb & (rb >> 8 & 0x10001) * 0xFF) | (g & (g >> 8 & 1) * 0xFF) << 8;
+    }
+    q[i] = dark;
+  }
+}
+
 static void send_frame(void) {
   macjr_hal_display_t *d = s_d;
   if (d->begin_frame) {
@@ -65,7 +91,17 @@ static void send_frame(void) {
   for (int b = 0; b < BANDS; b++) {
     if (s_bands & 1u << b) {
       int y = b * BAND, rows = SCREEN_H - y < BAND ? SCREEN_H - y : BAND;
-      d->blit_xrgb8888(d, s_ox, s_oy + y, SCREEN_W, rows, s_shot + y * SCREEN_W);
+      const uint32_t *px = s_shot + y * SCREEN_W;
+      if (s_fade) {
+        if (xSemaphoreTake(s_made[b & 1], pdMS_TO_TICKS(500)) != pdTRUE) {
+          break; /* the program was killed in the middle */
+        }
+        px = s_band[b & 1];
+      }
+      d->blit_xrgb8888(d, s_ox, s_oy + y, SCREEN_W, rows, px);
+      if (s_fade) {
+        xSemaphoreGive(s_sent[b & 1]);
+      }
     }
   }
   if (d->end_frame) {
@@ -106,6 +142,11 @@ bool video_stop(void) {
   vTaskDelay(2); /* past its last use of s_idle */
   vSemaphoreDelete(s_go);
   vSemaphoreDelete(s_idle);
+  for (int i = 0; i < 2; i++) {
+    vSemaphoreDelete(s_made[i]);
+    vSemaphoreDelete(s_sent[i]);
+    heap_caps_free(s_band[i]);
+  }
   return true;
 }
 
@@ -116,7 +157,11 @@ bool video_start(macjr_hal_display_t *d) {
   uint8_t *shot = pop_malloc(SCREEN_W * SCREEN_H * 4 + 15);
   s_go = xSemaphoreCreateBinary();
   s_idle = xSemaphoreCreateBinary();
-  if (!shot || !s_go || !s_idle) {
+  for (int i = 0; i < 2; i++) {
+    s_made[i] = xSemaphoreCreateBinary();
+    s_sent[i] = xSemaphoreCreateBinary();
+  }
+  if (!shot || !s_go || !s_idle || !s_made[0] || !s_made[1] || !s_sent[0] || !s_sent[1]) {
     return false;
   }
   s_shot = (uint32_t *)(((uintptr_t)shot + 15) & ~(uintptr_t)15);
@@ -125,6 +170,10 @@ bool video_start(macjr_hal_display_t *d) {
     return false;
   }
   s_running = true;
+  for (int i = 0; i < 2; i++) {
+    s_band[i] = heap_caps_realloc(NULL, SCREEN_W * BAND * 4, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    xSemaphoreGive(s_sent[i]);
+  }
   return true;
 }
 
@@ -203,7 +252,44 @@ void SDL_RenderPresent(SDL_Renderer *r) {
     return;
   }
   s_stats.sent++;
+  s_fade = false;
   s_bands = bands;
   s_bars = all;
   xSemaphoreGive(s_go);
+}
+
+void video_wait(void) {
+  xSemaphoreTake(s_idle, portMAX_DELAY);
+  xSemaphoreGive(s_idle);
+}
+
+/* Rows y.. of a step of a fade */
+static void fade_rows(uint32_t *q, int y, int rows, const SDL_Surface *s, uint32_t by, const SDL_Surface *below) {
+  for (int end = y + rows; y < end; y++, q += SCREEN_W) {
+    bool in = y < s->h;
+    darken(q, (const uint32_t *)(in ? s : below)->pixels + y * SCREEN_W, SCREEN_W, in ? by : 0);
+  }
+}
+
+void video_fade(SDL_Surface *s, int by, SDL_Surface *below) {
+  if (monitor_is_open()) {
+    s_all = true;
+    wait_monitor();
+  }
+  xSemaphoreTake(s_idle, portMAX_DELAY);
+  uint32_t k = by < 0 ? 0 : by > 255 ? 255 : (uint32_t)by;
+  s_fade = s_band[0] && s_band[1];
+  if (!s_fade) {
+    fade_rows(s_shot, 0, SCREEN_H, s, k, below);
+  }
+  s_bands = ALL_BANDS;
+  s_bars = s_d->frames != s_frames_seen; /* someone else drew on the display */
+  s_all = true; /* s_shot isn't what is shown: the next frame goes whole */
+  xSemaphoreGive(s_go);
+  for (int b = 0; s_fade && b < BANDS; b++) {
+    int y = b * BAND, rows = SCREEN_H - y < BAND ? SCREEN_H - y : BAND;
+    xSemaphoreTake(s_sent[b & 1], portMAX_DELAY);
+    fade_rows(s_band[b & 1], y, rows, s, k, below);
+    xSemaphoreGive(s_made[b & 1]);
+  }
 }

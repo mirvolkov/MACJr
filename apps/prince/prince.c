@@ -34,6 +34,7 @@
 #include "keyboard.h"
 #include "monitor.h"
 #include "platform.h"
+#include "speaker.h"
 
 MACJR_STACK(64 * 1024);
 
@@ -60,12 +61,30 @@ Uint64 SDL_GetPerformanceCounter(void) {
   return (Uint64)(esp_timer_get_time() - s_frozen_us);
 }
 
+/* The system's beep on every key press: volume 0 while the game runs, as it
+ * was once it ends (however it ends) or stands still under the monitor. */
+static int s_beep_volume = -1; /* what to go back to, -1: not ours now */
+
+static void beep_off(void) {
+  s_beep_volume = speaker_volume(SPEAKER_CH_BEEP);
+  speaker_set_volume(SPEAKER_CH_BEEP, 0);
+}
+
+static void beep_back(void) {
+  if (s_beep_volume >= 0 && speaker_volume(SPEAKER_CH_BEEP) == 0) { /* else someone set it meanwhile */
+    speaker_set_volume(SPEAKER_CH_BEEP, s_beep_volume);
+  }
+  s_beep_volume = -1;
+}
+
 void wait_monitor(void) {
   int64_t t0 = esp_timer_get_time();
   sound_hold(true);
+  beep_back();
   while (monitor_is_open()) {
     sys_delay(30);
   }
+  beep_off();
   sound_hold(false);
   s_frozen_us += esp_timer_get_time() - t0;
 }
@@ -250,6 +269,7 @@ int SDL_PollEvent(SDL_Event *e) {
 /* ---- the program ---- */
 
 static void end(void) {
+  beep_back();
   bool quiet = sound_stop();
   if (video_stop() && quiet) {
     heap_end();
@@ -263,6 +283,7 @@ int main(int argc, char *argv[], macjr_tty_t *tty) {
     return 1;
   }
   atexit(end);
+  beep_off();
 
   /* argv[0]: the game takes its folder from it, "." (PRINCE_DIR, compat.h) */
   static char *args[16] = {"./prince"};
