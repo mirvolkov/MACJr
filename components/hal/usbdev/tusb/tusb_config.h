@@ -3,7 +3,7 @@
  * usb_device_uac's tusb_config_uac.h, driven by the CONFIG_UAC_* options)
  * plus the mass-storage class. Both are compiled in; usb_descriptors.c
  * shows the host only the one chosen at runtime. Also the host side with
- * HID, for a USB keyboard; other devices are only recognised.
+ * HID, for a USB keyboard or mouse; other devices are only recognised.
  */
 #ifndef _TUSB_CONFIG_H_
 #define _TUSB_CONFIG_H_
@@ -34,12 +34,16 @@ extern "C" {
 #define CFG_TUD_ENDPOINT0_SIZE 64
 
 /* Host side (usb_host.c): one device, no hub, the HID class only (a
- * keyboard, usb_kbd.c). The role is picked at run time (tusb_rhport_init
- * in usbdev.c). The enumeration buffer holds a device's whole
+ * keyboard, usb_kbd.c, or a mouse, usb_mouse.c). The role is picked at run
+ * time (tusb_rhport_init in usbdev.c). The enumeration buffer holds a device's whole
  * configuration descriptor, which is what tells a flash drive or a camera:
  * a webcam's runs to a kilobyte or more (one bigger isn't enumerated). */
 #define CFG_TUH_ENABLED 1
 #define CFG_TUH_MAX_SPEED OPT_MODE_FULL_SPEED
+/* The host moves its data by DMA. Without it (TinyUSB 0.19) an interrupt IN
+ * channel is disabled again after the core has halted it, which can lose the
+ * next report, and a data toggle error stops the endpoint for good. */
+#define CFG_TUH_DWC2_DMA_ENABLE 1
 #define CFG_TUH_DEVICE_MAX 1
 #define CFG_TUH_ENUMERATION_BUFSIZE 1024
 #define CFG_TUH_HID 4 /* interfaces: a keyboard may have several */

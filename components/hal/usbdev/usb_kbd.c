@@ -18,11 +18,8 @@
 
 #include <string.h>
 
-#include "esp_log.h"
 #include "keyboard.h"
 #include "tusb.h"
-
-static const char *TAG = "usb_kbd";
 
 static const uint8_t s_ascii[128][2] = {HID_KEYCODE_TO_ASCII};
 
@@ -68,7 +65,11 @@ static bool was_down(uint8_t kc) {
   return false;
 }
 
-static void keyboard_report(const hid_keyboard_report_t *rep) {
+void usb_kbd_report(const uint8_t *report, uint16_t len) {
+  if (len < sizeof(hid_keyboard_report_t)) {
+    return;
+  }
+  const hid_keyboard_report_t *rep = (const hid_keyboard_report_t *)report;
   bool shift = rep->modifier & (KEYBOARD_MODIFIER_LEFTSHIFT | KEYBOARD_MODIFIER_RIGHTSHIFT);
   bool ctrl_alt = rep->modifier & (KEYBOARD_MODIFIER_LEFTCTRL | KEYBOARD_MODIFIER_RIGHTCTRL |
                                    KEYBOARD_MODIFIER_LEFTALT | KEYBOARD_MODIFIER_RIGHTALT |
@@ -88,34 +89,4 @@ static void keyboard_report(const hid_keyboard_report_t *rep) {
     }
   }
   memcpy(s_prev, rep->keycode, sizeof(s_prev));
-}
-
-/* ---- TinyUSB host callbacks (the TinyUSB task) ---- */
-
-void tuh_hid_mount_cb(uint8_t dev_addr, uint8_t idx, uint8_t const *report_desc, uint16_t desc_len) {
-  (void)report_desc;
-  (void)desc_len;
-  uint16_t vid = 0, pid = 0;
-  tuh_vid_pid_get(dev_addr, &vid, &pid);
-  if (tuh_hid_interface_protocol(dev_addr, idx) != HID_ITF_PROTOCOL_KEYBOARD) {
-    ESP_LOGI(TAG, "HID %04x:%04x interface %u is not a keyboard", vid, pid, idx);
-    return;
-  }
-  ESP_LOGI(TAG, "keyboard %04x:%04x connected", vid, pid);
-  usb_kbd_reset();
-  tuh_hid_receive_report(dev_addr, idx);
-}
-
-void tuh_hid_umount_cb(uint8_t dev_addr, uint8_t idx) {
-  (void)dev_addr;
-  (void)idx;
-  ESP_LOGI(TAG, "keyboard disconnected");
-}
-
-void tuh_hid_report_received_cb(uint8_t dev_addr, uint8_t idx, uint8_t const *report, uint16_t len) {
-  if (tuh_hid_interface_protocol(dev_addr, idx) == HID_ITF_PROTOCOL_KEYBOARD &&
-      len >= sizeof(hid_keyboard_report_t)) {
-    keyboard_report((const hid_keyboard_report_t *)report);
-  }
-  tuh_hid_receive_report(dev_addr, idx); /* the next one */
 }

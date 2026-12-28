@@ -1,7 +1,7 @@
 /*
  * The pointer's event queue (mouse.h): whoever moves the pointer posts,
- * the program that draws it takes them in order. No device behind it yet;
- * a USB mouse (usbdev) is to post here as a USB keyboard injects keys.
+ * the program that draws it takes them in order. A USB
+ * mouse (usbdev, usb_mouse.c) posts here as a USB keyboard injects keys.
  */
 #include "mouse.h"
 

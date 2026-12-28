@@ -190,9 +190,9 @@ static void take_screenshot(void) {
 }
 
 /* The USB host's state in the corner badge (tty.h): [usb/] in red while
- * nothing is plugged in, [usb/kbrd] [usb/flash] [usb/cam] in green, [usb/?]
- * in yellow for a device we don't know; none while the host is off. Called
- * by the USB host (usb_host_set_cb) on every change. */
+ * nothing is plugged in, [usb/kbrd] [usb/mouse] [usb/flash] [usb/cam] in green,
+ * [usb/?] in yellow for a device we don't know; none while the host is off.
+ * Called by the USB host (usb_host_set_cb) on every change. */
 static void usb_badge(usb_host_dev_t dev) {
   switch (dev) {
     case USB_HOST_OFF:
@@ -203,6 +203,9 @@ static void usb_badge(usb_host_dev_t dev) {
       break;
     case USB_HOST_KBRD:
       macjr_tty_set_badge("usb/kbrd", 10);
+      break;
+    case USB_HOST_MOUSE:
+      macjr_tty_set_badge("usb/mouse", 10);
       break;
     case USB_HOST_FLASH:
       macjr_tty_set_badge("usb/flash", 10);

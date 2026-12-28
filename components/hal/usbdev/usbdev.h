@@ -36,13 +36,15 @@ void usbdev_stop(void);
 
 /* USB host: the OTG port as a host for one device (no hub). What is
  * plugged in is told by its descriptors; a USB keyboard types into
- * /dev/kbrd (keyboard_inject(); the mapping is in usb_kbd.c), a flash drive
- * or a camera is only recognised so far. The device needs 5 V on VBUS,
+ * /dev/kbrd (keyboard_inject(); the mapping is in usb_kbd.c), a USB mouse
+ * moves the pointer (mouse.h), a flash drive or a camera is only recognised
+ * so far. The device needs 5 V on VBUS,
  * which the port doesn't supply by itself. */
 typedef enum {
   USB_HOST_OFF,   /* host mode is down */
   USB_HOST_EMPTY, /* up, nothing plugged in (or not recognised yet) */
   USB_HOST_KBRD,  /* a keyboard */
+  USB_HOST_MOUSE, /* a mouse */
   USB_HOST_FLASH, /* a mass-storage device: a flash drive, a card reader */
   USB_HOST_CAM,   /* a video device: a webcam */
   USB_HOST_OTHER, /* something else */

@@ -10,9 +10,9 @@ extern "C" {
 
 /*
  * The pointer: a mouse's moves and buttons, one queue of events for the
- * program that draws a pointer (a graphic shell, apps/explorer). A USB mouse is to
- * feed it; until there is one, a program (apps/remote) posts the events a
- * host sends over the USB shell. Relative moves (a mouse) and absolute
+ * program that draws a pointer (a graphic shell, apps/explorer). A USB mouse
+ * (usbdev, usb_mouse.c) feeds it, and a program (apps/remote) posts the
+ * events a host sends over the USB shell. Relative moves (a mouse) and absolute
  * positions (a tablet, a remote control) both: the reader keeps the pointer
  * on its screen. Events are dropped once MOUSE_QUEUE_LEN wait unread.
  */

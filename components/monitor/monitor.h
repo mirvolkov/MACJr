@@ -23,9 +23,10 @@ extern "C" {
 
 /* Key that turns the USB host on or off: MK-52 F and А↑ together. On,
  * the USB OTG port is a host (usb_host_start, usbdev.h): a USB keyboard
- * plugged into it types into /dev/kbrd alongside the MK-52 keys. A badge
+ * plugged into it types into /dev/kbrd alongside the MK-52 keys, a
+ * USB mouse moves the pointer (mouse.h). A badge
  * in the bottom-right corner shows the state: [usb/] in red with nothing
- * plugged in, [usb/kbrd] [usb/flash] [usb/cam] in green. */
+ * plugged in, [usb/kbrd] [usb/mouse] [usb/flash] [usb/cam] in green. */
 #define USB_HOST_KEY KEY_MK_F_A_UP
 
 /* Key that turns Wi-Fi on or off: MK-52 F and БП together. A notice window

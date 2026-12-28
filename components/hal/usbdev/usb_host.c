@@ -2,10 +2,11 @@
  * USB host: the OTG port as a TinyUSB host, and what is plugged into it.
  * The kind of device comes from its configuration descriptor, read during
  * enumeration (tuh_enum_descriptor_configuration_cb): a video interface is
- * a camera, mass storage a flash drive, a boot-protocol HID keyboard a
- * keyboard. Only the keyboard has a driver so far (usb_kbd.c); the others
- * are recognised, not used. Whoever shows the state (the system monitor's
- * badge) hears of every change through usb_host_set_cb().
+ * a camera, mass storage a flash drive, a boot-protocol HID keyboard or
+ * mouse one of those. These two have drivers (usb_kbd.c, usb_mouse.c), fed
+ * from the HID callbacks below; the others are recognised, not used. Whoever
+ * shows the state (the system monitor's badge) hears of every change
+ * through usb_host_set_cb().
  */
 #include "usbdev_priv.h"
 
@@ -33,6 +34,7 @@ static void set_dev(usb_host_dev_t dev) {
 
 esp_err_t usb_host_start(void) {
   usb_kbd_reset();
+  usb_mouse_reset();
   esp_err_t ret = usb_port_up(TUSB_ROLE_HOST);
   if (ret == ESP_OK) {
     ESP_LOGI(TAG, "USB host up");
@@ -45,6 +47,7 @@ void usb_host_stop(void) {
   if (usb_port_role_is(TUSB_ROLE_HOST)) {
     usb_port_down();
     usb_kbd_reset();
+    usb_mouse_reset();
     set_dev(USB_HOST_OFF);
   }
 }
@@ -71,6 +74,7 @@ static int rank(usb_host_dev_t dev) {
     case USB_HOST_FLASH:
       return 2;
     case USB_HOST_KBRD:
+    case USB_HOST_MOUSE: /* of a keyboard and a mouse in one, the first */
       return 1;
     default:
       return 0;
@@ -93,6 +97,8 @@ bool tuh_enum_descriptor_configuration_cb(uint8_t daddr, uint8_t cfg_index, cons
         k = USB_HOST_FLASH;
       } else if (itf->bInterfaceClass == TUSB_CLASS_HID && itf->bInterfaceProtocol == HID_ITF_PROTOCOL_KEYBOARD) {
         k = USB_HOST_KBRD;
+      } else if (itf->bInterfaceClass == TUSB_CLASS_HID && itf->bInterfaceProtocol == HID_ITF_PROTOCOL_MOUSE) {
+        k = USB_HOST_MOUSE;
       }
       if (rank(k) > rank(kind)) {
         kind = k;
@@ -107,7 +113,7 @@ bool tuh_enum_descriptor_configuration_cb(uint8_t daddr, uint8_t cfg_index, cons
 void tuh_mount_cb(uint8_t daddr) {
   uint16_t vid = 0, pid = 0;
   tuh_vid_pid_get(daddr, &vid, &pid);
-  static const char *const names[] = {"off", "nothing", "keyboard", "flash drive", "camera", "unknown device"};
+  static const char *const names[] = {"off", "nothing", "keyboard", "mouse", "flash drive", "camera", "unknown device"};
   ESP_LOGI(TAG, "%04x:%04x connected: %s", vid, pid, names[s_pending]);
   set_dev(s_pending);
 }
@@ -118,4 +124,40 @@ void tuh_umount_cb(uint8_t daddr) {
   if (usb_port_role_is(TUSB_ROLE_HOST)) {
     set_dev(USB_HOST_EMPTY);
   }
+}
+
+/* A HID interface: a device may have several, a keyboard and a mouse both. */
+void tuh_hid_mount_cb(uint8_t dev_addr, uint8_t idx, uint8_t const *report_desc, uint16_t desc_len) {
+  (void)report_desc;
+  (void)desc_len;
+  uint8_t proto = tuh_hid_interface_protocol(dev_addr, idx);
+  if (proto == HID_ITF_PROTOCOL_KEYBOARD) {
+    usb_kbd_reset();
+  } else if (proto == HID_ITF_PROTOCOL_MOUSE) {
+    usb_mouse_reset();
+  } else {
+    ESP_LOGI(TAG, "HID interface %u is neither a keyboard nor a mouse", idx);
+    return;
+  }
+  ESP_LOGI(TAG, "HID interface %u: %s", idx, proto == HID_ITF_PROTOCOL_MOUSE ? "mouse" : "keyboard");
+  tuh_hid_receive_report(dev_addr, idx);
+}
+
+void tuh_hid_umount_cb(uint8_t dev_addr, uint8_t idx) {
+  uint8_t proto = tuh_hid_interface_protocol(dev_addr, idx);
+  if (proto == HID_ITF_PROTOCOL_KEYBOARD) {
+    usb_kbd_reset();
+  } else if (proto == HID_ITF_PROTOCOL_MOUSE) {
+    usb_mouse_reset();
+  }
+}
+
+void tuh_hid_report_received_cb(uint8_t dev_addr, uint8_t idx, uint8_t const *report, uint16_t len) {
+  uint8_t proto = tuh_hid_interface_protocol(dev_addr, idx);
+  if (proto == HID_ITF_PROTOCOL_KEYBOARD) {
+    usb_kbd_report(report, len);
+  } else if (proto == HID_ITF_PROTOCOL_MOUSE) {
+    usb_mouse_report(report, len);
+  }
+  tuh_hid_receive_report(dev_addr, idx); /* the next one */
 }

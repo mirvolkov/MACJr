@@ -16,5 +16,11 @@ void usb_port_down(void);
 
 bool usb_port_role_is(tusb_role_t role);
 
-/* Forget the last keyboard report (usb_kbd.c): no key is down. */
+/* A keyboard's boot-protocol report (usb_kbd.c), and forget the last one:
+ * no key is down. */
+void usb_kbd_report(const uint8_t *report, uint16_t len);
 void usb_kbd_reset(void);
+
+/* The same for a mouse (usb_mouse.c): no button is down. */
+void usb_mouse_report(const uint8_t *report, uint16_t len);
+void usb_mouse_reset(void);

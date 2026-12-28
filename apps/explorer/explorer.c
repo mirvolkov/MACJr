@@ -21,7 +21,7 @@
  * shell's while its tty is in front (macjr_tty_front()); when the monitor, the
  * F window or a notice has been on it, the picture is sent again whole.
  *
- * Mouse (mouse.h mouse_get(): a USB mouse later, apps/remote now):
+ * Mouse (mouse.h mouse_get(): a USB mouse, or apps/remote):
  *   click a window        bring it to the front, its program gets the keys
  *   drag a title bar      move the window
  *   _ / x in a title bar  minimize / close (the program is asked to quit with

@@ -24,8 +24,32 @@ static usb_phy_handle_t s_phy;
 static tusb_role_t s_role = TUSB_ROLE_INVALID; /* TUSB_ROLE_INVALID: port down */
 static volatile TaskHandle_t s_stopper;      /* port_down() waiting for the task */
 
+/* TinyUSB's host driver takes it that its interrupt and its task can't run at
+ * the same time: as a report ends, the interrupt frees its channel while the
+ * task asks for the next one, both changing the same register, and on two
+ * cores the new channel's interrupt gets masked, so that nothing comes from
+ * the device any more. So the host's task stays on one core, and starts
+ * TinyUSB itself, which puts the interrupt on that core too. */
+#define HOST_CORE 1
+
+static TaskHandle_t s_starter; /* usb_port_up() waiting for the host to start */
+static bool s_host_ok;
+
+static bool tusb_start(tusb_role_t role) {
+  const tusb_rhport_init_t init = {.role = role, .speed = TUSB_SPEED_FULL};
+  return tusb_rhport_init(0, &init);
+}
+
 static void tusb_task(void *arg) {
   bool host = (bool)(uintptr_t)arg;
+  if (host) {
+    s_host_ok = tusb_start(TUSB_ROLE_HOST);
+    bool ok = s_host_ok;
+    xTaskNotifyGive(s_starter);
+    if (!ok) {
+      vTaskDelete(NULL);
+    }
+  }
   while (!s_stopper) {
     if (host) {
       tuh_task_ext(TUSB_POLL_MS, false); /* blocks until there is USB work */
@@ -69,18 +93,32 @@ esp_err_t usb_port_up(tusb_role_t role) {
     ESP_LOGE(TAG, "usb_new_phy failed: %s", esp_err_to_name(ret));
     return ret;
   }
-  const tusb_rhport_init_t init = {.role = role, .speed = TUSB_SPEED_FULL};
-  if (!tusb_rhport_init(0, &init)) {
+  if (host) {
+    s_starter = xTaskGetCurrentTaskHandle();
+  }
+  if (!host && !tusb_start(role)) {
     ESP_LOGE(TAG, "TinyUSB init failed");
     usb_del_phy(s_phy);
     phy_to_serial_jtag();
     return ESP_FAIL;
   }
-  if (xTaskCreate(tusb_task, "TinyUSB", TUSB_TASK_STACK, (void *)(uintptr_t)host, TUSB_TASK_PRIO, NULL) != pdPASS) {
-    tusb_deinit(0);
+  if (xTaskCreatePinnedToCore(tusb_task, "TinyUSB", TUSB_TASK_STACK, (void *)(uintptr_t)host, TUSB_TASK_PRIO, NULL,
+                              host ? HOST_CORE : tskNO_AFFINITY) != pdPASS) {
+    if (!host) {
+      tusb_deinit(0);
+    }
     usb_del_phy(s_phy);
     phy_to_serial_jtag();
     return ESP_ERR_NO_MEM;
+  }
+  if (host) {
+    ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+    if (!s_host_ok) {
+      ESP_LOGE(TAG, "TinyUSB host init failed");
+      usb_del_phy(s_phy);
+      phy_to_serial_jtag();
+      return ESP_FAIL;
+    }
   }
   s_role = role;
   return ESP_OK;
