@@ -18,6 +18,7 @@
 #include "esp_mac.h"
 #include "esp_netif.h"
 #include "esp_netif_sntp.h"
+#include "ds1302.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/event_groups.h"
 #include "freertos/idf_additions.h"
@@ -250,6 +251,9 @@ esp_err_t net_ntp_sync(const char *server, uint32_t timeout_ms) {
     ESP_LOGW(TAG, "NTP %s: %s", server, esp_err_to_name(err));
   }
   leave();
+  if (err == ESP_OK) {
+    ds1302_from_system(); /* keep it over power off; no chip is no error here */
+  }
   return err;
 }
 

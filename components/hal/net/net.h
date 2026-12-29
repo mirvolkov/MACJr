@@ -20,7 +20,8 @@ extern "C" {
  * block; the Wi-Fi tasks run on CPU0.
  *
  * Connecting doesn't set the clock: net_ntp_sync() does, once, when a
- * program asks (the NTPDATE program); time() is meaningful after that.
+ * program asks (the NTPDATE program), and the battery-backed DS1302 too,
+ * which sets the clock at the next boot.
  * The time zone is the TZ environment variable.
  *
  * Credentials are not stored here: Wi-Fi keeps its configuration in RAM
@@ -71,7 +72,8 @@ bool net_wifi_rssi(int8_t *rssi);
 
 /* Set the system clock from the NTP server `server` (NULL or "":
  * NET_NTP_SERVER), waiting up to `timeout_ms` for its answer. Needs a
- * connection. ESP_OK once set; ESP_ERR_INVALID_STATE when not connected,
+ * connection. Then sets the DS1302 from it, which takes up to a second
+ * more and fails silently (a log line). ESP_OK once set; ESP_ERR_INVALID_STATE when not connected,
  * ESP_ERR_TIMEOUT when no answer came, or another error. */
 esp_err_t net_ntp_sync(const char *server, uint32_t timeout_ms);
 

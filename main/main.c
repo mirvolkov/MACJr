@@ -1,8 +1,9 @@
 /*
  * Firmware entry point: brings up the board HALs (SD card, keyboard, IR
- * receiver, ST7789 display), sets the time zone, and (when the user presses
+ * receiver, ST7789 display), sets the time zone and the clock (from the
+ * battery-backed DS1302), and (when the user presses
  * F+БП) keeps the Wi-Fi network saved by the WIFI program joined in the
- * background (the clock is set by the NTPDATE program) -- the radio and
+ * background (the NTPDATE program sets both clocks over NTP) -- the radio and
  * its buffers stay off until asked for. It starts the monitor task (the F + key chords; F+K shows
  * /bin/monitor.elf over what runs), then loops over the
  * file navigator (components/boot) and the program picked there: an ELF
@@ -57,6 +58,7 @@
 #include "ir_tx.h"
 #include "hwdev.h"
 #include "uart_db9.h"
+#include "ds1302.h"
 #include "net.h"
 #include "ota.h"
 #include "sshd.h"
@@ -287,6 +289,9 @@ void app_main(void) {
   }
 
   set_time_zone();
+  if (ds1302_init() != ESP_OK || ds1302_to_system() != ESP_OK) {
+    ESP_LOGW(TAG, "no time from the DS1302: the clock is unset until NTPDATE");
+  }
   /* Wi-Fi is not started here: F+БП brings it up on demand (see wifi_start). */
 
   if (speaker_init() != ESP_OK) {
