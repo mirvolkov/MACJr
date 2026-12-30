@@ -20,13 +20,19 @@ we fixed it.
 | 10 | [An IR port](10-ir-remote.md) | A receiver ported from MicroPython, an RMT transmitter, and programs that learn and send codes |
 | 11 | [On the air](11-wifi.md) | The Wi-Fi station and a program to join a network |
 | 12 | [A Python on the calculator](12-micropython.md) | MicroPython as a program, a REPL and scripts from the navigator, and `machine` from MicroPython's own ESP32 code |
+| 13 | [A radio hiding in the Wi-Fi chip](13-sdr.md) | The Wi-Fi receiver as a small software-defined radio, with a full-screen spectrogram |
 | 14 | [Five games, and the accelerator that wasn't](14-games.md) | Life as bit-parallel logic, Tetris and Snake in 40x15, a screensaver, and a Python strategy game from the Mac |
+| 15 | [A WAV player](15-audio.md) | Sound files streamed to the speaker, from the navigator |
 | 16 | [A C compiler on the board](16-c-compiler.md) | TinyCC with a new Xtensa backend, its own ELF writer, a simulator to test it, a text viewer built on the board, and `...` functions |
 | 17 | [Copy, paste, delete](17-file-operations.md) | A file menu on F + В↑, an ordered chord, recursive copy and delete with progress and Cx to stop |
 | 18 | [/dev: the terminal as a file](18-dev.md) | `/dev/tty`, `printf()` on the screen, descriptors 0 to 2, a full VFS table, and a listable `/dev` |
 | 19 | [Updates without the card](19-updates.md) | Two firmware slots with rollback, programs on a flash partition as `/bin`, and updates over Wi-Fi or one cable command |
 | 20 | [Processes](20-processes.md) | The firmware as kernel, up to 4 processes on CPU1 with tree-shaped PIDs, spawn/wait/kill with cascading kills, and the monitor as `top` |
+| 21 | [Life beyond Conway](21-automata.md) | A cellular automaton whose rule is a parameter |
+| 22 | [Pentest](22-pentest.md) | Passive Wi-Fi captures: a channel scan and files under `PENTEST/` |
 | 23 | [Putting the internal SRAM on a diet](23-memory.md) | 16-line display buffers, task stacks and `.bss` in PSRAM where the flash allows it: ~80 KB back |
+| 24 | [What time is it?](24-time.md) | A DS1302 with a battery, NTP with fallback servers, and dates on files, screenshots and log records |
+| 25 | [The DB9 port and a GPS](25-db9-gps.md) | A serial logger, a u-blox module read from Python, and coordinates without floats |
 
 For the compact list of every step so far, open issues and what comes
 next, see [roadmap.txt](roadmap.txt).

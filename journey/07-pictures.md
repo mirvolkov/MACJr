@@ -67,7 +67,8 @@ for byte, with every CRC correct.
 
 The monitor task handles the chord, since it always listens. It copies the
 image first and then writes it to `SHOTS/SHOT0001.PNG` and on, so the running
-program carries on.
+program carries on. (Since the board has a clock, the name is the date and
+time instead: [story 24](24-time.md).)
 
 At first the only sign of a screenshot was the "Screenshot taken" window, and
 it came only after the file was written. Encoding 230 KB and writing it to the

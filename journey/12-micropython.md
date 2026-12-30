@@ -234,3 +234,26 @@ Four `Pool(5)` rounds in a row now print `[1, 4, 9]` and give all their
 memory back. A function typed into the REPL still can't go to a worker,
 since a child process can only import it from a file, as with CPython's
 spawn start method.
+
+## Devices and the log
+
+`gps.py` ([story 25](25-db9-gps.md)) has to watch a serial port and the keys at
+the same time. `macjr.getkey()` blocks, so the way is `select()` on
+`/dev/kbrd`, as the C programs do. Two things stood in it. `open()` first
+asked `stat()` whether the file exists, and the devices have no `stat()`, so
+none of them could be opened. And file objects had no `fileno()` for
+`select()` to ask. Both are fixed, and `open('/dev/kbrd', 'rb')` works.
+
+Scripts can write to the system log now. `macjr.log(level, tag, text)` is the
+thin binding, which also turns UTF-8 into the screen's CP866. On top of it is
+a small built-in `logging`, used as CPython's:
+
+```python
+import logging
+log = logging.getLogger("gps")   # the record's tag
+log.info("fix after %d s", 40)
+```
+
+It has loggers and levels, but no handlers or formatters: the firmware dates
+the records and saves them, in `LOG/upython.LOG`. It has been tested on the
+Mac with a stand-in for `macjr`, not yet on the board.
