@@ -4,7 +4,7 @@
  * esp32 port, reduced to what this board has so far: Pin, and idle().
  * PWM, ADC, SoftI2C, SoftSPI, Signal and time_pulse_us come from
  * extmod/modmachine.c itself, and UART too, on upython/machine_uart_port.c
- * (UART0-2; UART1 is the DB9 port).
+ * (UART0-2; UART1 is on the DB9 connector).
  */
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"

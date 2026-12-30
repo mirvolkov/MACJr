@@ -12,6 +12,10 @@
  *                                to the start of row 2
  *   macjr.mem()                  free bytes of the board's heap, shared by
  *                                all programs: (internal SRAM, PSRAM)
+ *   macjr.log(level, tag, text)  a record in the system log (logdev.h),
+ *                                dated by the firmware: level 0 error, 1
+ *                                warning, 2 info, 3 debug. `import
+ *                                logging` (lib/logging.py) is the usual way
  *
  * Text goes out with print() and ANSI escapes ("\x1b[H", "\x1b[2J",
  * "\x1b[r;cH", colors); UTF-8 shows in CP866 (mphalport.c).
@@ -19,6 +23,7 @@
 #include <string.h>
 
 #include "esp_heap_caps.h"
+#include "logdev.h"
 #include "macjr.h"
 #include "py/runtime.h"
 
@@ -60,6 +65,20 @@ static mp_obj_t macjr_mem(void) {
 }
 static MP_DEFINE_CONST_FUN_OBJ_0(macjr_mem_obj, macjr_mem);
 
+static mp_obj_t macjr_log(mp_obj_t level, mp_obj_t tag_in, mp_obj_t text_in) {
+    size_t len;
+    char tag[LOG_NAME_MAX], text[LOG_BODY_MAX];
+    const char *s = mp_obj_str_get_data(tag_in, &len);
+    upy_to_cp866(s, len, tag, sizeof(tag));
+    s = mp_obj_str_get_data(text_in, &len);
+    upy_to_cp866(s, len, text, sizeof(text));
+    if (log_write(mp_obj_get_int(level), tag, "%s", text) != 0) {
+        mp_raise_msg(&mp_type_OSError, MP_ERROR_TEXT("no system log"));
+    }
+    return mp_const_none;
+}
+static MP_DEFINE_CONST_FUN_OBJ_3(macjr_log_obj, macjr_log);
+
 static const mp_rom_map_elem_t macjr_globals_table[] = {
     { MP_ROM_QSTR(MP_QSTR___name__), MP_ROM_QSTR(MP_QSTR_macjr) },
     { MP_ROM_QSTR(MP_QSTR_cols), MP_ROM_PTR(&macjr_cols_obj) },
@@ -67,6 +86,7 @@ static const mp_rom_map_elem_t macjr_globals_table[] = {
     { MP_ROM_QSTR(MP_QSTR_getkey), MP_ROM_PTR(&macjr_getkey_obj) },
     { MP_ROM_QSTR(MP_QSTR_header), MP_ROM_PTR(&macjr_header_obj) },
     { MP_ROM_QSTR(MP_QSTR_mem), MP_ROM_PTR(&macjr_mem_obj) },
+    { MP_ROM_QSTR(MP_QSTR_log), MP_ROM_PTR(&macjr_log_obj) },
     /* MK-52 keys (keyboard.h) */
     { MP_ROM_QSTR(MP_QSTR_KEY_ESC), MP_ROM_INT(27) },     /* Cx */
     { MP_ROM_QSTR(MP_QSTR_KEY_ENTER), MP_ROM_INT(148) },  /* В↑ */

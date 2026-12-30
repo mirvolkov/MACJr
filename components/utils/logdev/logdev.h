@@ -18,11 +18,12 @@ extern "C" {
  * The system log: the character device LOG_DEV, a journal of records any
  * program can write and read, as Linux's /dev/kmsg.
  *
- * A record is a block: a number, a level, the program that wrote it, a tag
- * of the writer's choice and a line of text (log_rec_t). There is no
- * time: the number, incremented with every record, gives the order. The
- * firmware fills in the number and the program; nobody writes a record in
- * another program's name.
+ * A record is a block: a number, the date and time, a level, the program
+ * that wrote it, a tag of the writer's choice and a line of text
+ * (log_rec_t). The number, incremented with every record, gives the order;
+ * the time is the system clock's, or 0 for a record written while the
+ * clock wasn't set. The firmware fills in the number, the time and the
+ * program; nobody writes a record in another program's name.
  *
  * Writing: one write() is one record. The text may start with "<L>tag: "
  * to give the level (a letter of LOG_LEVELS) and the tag: "<W>net: lost
@@ -44,11 +45,14 @@ extern "C" {
  * LOG_DIR, one per program named after it, a line per record:
  *
  *   LOG/SI5351_CONTROL.LOG
- *     1042 I si5351 CLK0 7.055000 MHz
- *     1043 E si5351 setting 7055000 Hz failed: ESP_ERR_TIMEOUT
+ *     1042 2026-12-30 11:27:26 I si5351 CLK0 7.055000 MHz
+ *     1043 2026-12-30 11:27:31 E si5351 setting 7055000 Hz failed
  *
- * (number, level letter, tag or "-", text; control characters in the
- * text become spaces). A file that would grow past LOG_FILE_MAX becomes
+ * (number, local date and time, level letter, tag or "-", text; control
+ * characters in the text become spaces). A record without a time has none
+ * in its line either, as in files from before there were times: "1042 I
+ * si5351 ...". Set the time zone (TZ) before log_init(), which reads the
+ * times back. A file that would grow past LOG_FILE_MAX becomes
  * <name>.OLD, replacing the one before, and a new <name>.LOG starts. At
  * the next boot the newest records of all the files come back into
  * memory, and the numbers go on from there. While the card is lent out
@@ -74,6 +78,7 @@ enum { LOG_ERROR = 0, LOG_WARN, LOG_INFO, LOG_DEBUG };
 
 typedef struct {
   uint32_t id;    /* 1, 2, ...; never reused, goes on across boots */
+  uint32_t time;  /* seconds since 1970 (UTC), 0: the clock wasn't set */
   uint8_t level;  /* LOG_ERROR .. LOG_DEBUG */
   uint8_t flags;  /* LOG_LOST */
   uint16_t len;   /* body length, terminator not counted */

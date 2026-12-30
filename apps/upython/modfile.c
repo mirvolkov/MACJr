@@ -5,7 +5,8 @@
  *
  *   f = open('save.json', 'w')     'r' 'w' 'a' (+ 'b', '+'); text by default
  *   with open(path) as f: ...      read, readline, readlines, write, seek,
- *                                  tell, close, iteration by lines
+ *                                  tell, close, fileno, iteration by lines;
+ *                                  devices too: open('/dev/kbrd', 'rb')
  *   os.getcwd() os.chdir(path) os.listdir([path]) os.remove(path)
  *   os.mkdir(path) os.rmdir(path) os.stat(path)
  *   os.getpid() os.getppid() os.spawn(path, argv, fds=, bg=)
@@ -250,7 +251,16 @@ static void file_print(const mp_print_t *print, mp_obj_t self_in, mp_print_kind_
     mp_printf(print, "<%s %d>", mp_obj_get_type_str(self_in), f->fd);
 }
 
+/* f.fileno(): the descriptor, for select.select() and os.read() */
+static mp_obj_t file_fileno(mp_obj_t self_in) {
+    file_obj_t *f = MP_OBJ_TO_PTR(self_in);
+    check_open(f);
+    return MP_OBJ_NEW_SMALL_INT(f->fd);
+}
+static MP_DEFINE_CONST_FUN_OBJ_1(file_fileno_obj, file_fileno);
+
 static const mp_rom_map_elem_t file_locals_table[] = {
+    { MP_ROM_QSTR(MP_QSTR_fileno), MP_ROM_PTR(&file_fileno_obj) },
     { MP_ROM_QSTR(MP_QSTR_read), MP_ROM_PTR(&mp_stream_read_obj) },
     { MP_ROM_QSTR(MP_QSTR_readinto), MP_ROM_PTR(&mp_stream_readinto_obj) },
     { MP_ROM_QSTR(MP_QSTR_readline), MP_ROM_PTR(&mp_stream_unbuffered_readline_obj) },
@@ -319,7 +329,8 @@ mp_obj_t mp_builtin_open(size_t n_args, const mp_obj_t *args, mp_map_t *kwargs) 
     resolve_obj(args[0], path);
     struct stat st;
     bool exists = stat(path, &st) == 0;
-    if (!exists && !(flags & O_CREAT)) {
+    /* the devices have no stat(): /dev/kbrd, /dev/uart... are for open() to find */
+    if (!exists && !(flags & O_CREAT) && strncmp(path, "/dev/", 5) != 0) {
         raise_errno(MP_ENOENT);
     }
     if (exists && (flags & O_EXCL)) {

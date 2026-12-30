@@ -120,7 +120,7 @@
 #define MICROPY_PY_MACHINE_PULSE        (1)
 #define MICROPY_PY_MACHINE_MEMX         (1)
 #define MICROPY_PY_MACHINE_PIN_BASE     (1)
-/* machine.UART: UART0-2 (UART1 is the DB9 port; components/hal/uart), by
+/* machine.UART: UART0-2 (UART1 is on the DB9 connector; components/hal/uart), by
  * the port's own code on the firmware's calls (upython/machine_uart_port.c) */
 #define MICROPY_PY_MACHINE_UART         (1)
 #define MICROPY_PY_MACHINE_UART_INCLUDEFILE "machine_uart_port.c"

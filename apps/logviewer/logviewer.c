@@ -5,21 +5,24 @@
  * go to the ends, Cx exits.
  *
  *   ═══════════════[System log]═══════════════
- *    │App     │Tag     │Message
- *   I│SI5351_C│si5351  │CLK0 7.055000 MHz  ▲
- *   I│SI5351_C│si5351  │outputs on         ■
- *   E│SI5351_C│si5351  │the Si5351 doesn'  ▼
+ *    │Time │App   │Tag   │Message
+ *   I│11:27│SI5351│si5351│CLK0 7.055000 MH ▲
+ *   I│11:27│SI5351│si5351│outputs on       ■
+ *   E│11:31│SI5351│si5351│the Si5351 doesn ▼
  *    В↑ open  ←ШГ ШГ→ ends  Cx exit
  *
  * The first column is the level (E W I D), and the row has its color:
- * errors red, warnings yellow, info white, debug grey. Records carry no
- * time and their numbers aren't shown: the order is the log's.
+ * errors red, warnings yellow, info white, debug grey. A wide tty has the
+ * whole date and time in the table, a narrow one the hours and minutes;
+ * the record's window always has it all. Records written while the clock
+ * wasn't set have none.
  */
 #include <fcntl.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/select.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "esp_heap_caps.h"
@@ -40,8 +43,10 @@
 
 /* Column widths, a │ between them; the message takes the rest, up to the
  * scroll bar (the list cuts it there) */
-#define W_APP   8
-#define W_TAG   8
+#define WIDE    (macjr_tty_cols(s_tty) >= 64)
+#define W_TIME  (WIDE ? 19 : 5) /* "2026-12-30 11:27:26" or "11:27" */
+#define W_APP   (WIDE ? 14 : 6)
+#define W_TAG   (WIDE ? 8 : 6)
 
 #define SEP "\x1b[90m\xB3" /* │ in grey */
 
@@ -90,6 +95,17 @@ static void printable(char *dst, const char *src, size_t len) {
   dst[i] = '\0';
 }
 
+/* The record's local date and time, "2026-12-30 11:27:26"; "" if none. */
+static void stamp(const log_rec_t *r, char *dst, size_t len) {
+  time_t t = r->time;
+  struct tm *tm = t ? localtime(&t) : NULL;
+  dst[0] = '\0';
+  if (tm) {
+    snprintf(dst, len, "%04d-%02d-%02d %02d:%02d:%02d", tm->tm_year + 1900, tm->tm_mon + 1, tm->tm_mday, tm->tm_hour,
+             tm->tm_min, tm->tm_sec);
+  }
+}
+
 static void row_item(int index, char *text, size_t len, void *ctx) {
   (void)ctx;
   const log_rec_t *r = rec_at(index);
@@ -98,16 +114,19 @@ static void row_item(int index, char *text, size_t len, void *ctx) {
   printable(tag, r->tag, sizeof(tag));
   printable(body, r->body, sizeof(body));
   const char *c = level_fg(r->level);
-  snprintf(text, len, "\x1b[%sm%c" SEP "\x1b[%sm%-*.*s" SEP "\x1b[%sm%-*.*s" SEP "\x1b[%sm%s", c,
-           log_level_char(r->level), c, W_APP, W_APP, app, c, W_TAG, W_TAG, tag, c, body);
+  char when[32];
+  stamp(r, when, sizeof(when));
+  const char *shown = when[0] && !WIDE ? when + 11 : when; /* from the hours on */
+  snprintf(text, len, "\x1b[%sm%c" SEP "\x1b[%sm%-*.*s" SEP "\x1b[%sm%-*.*s" SEP "\x1b[%sm%-*.*s" SEP "\x1b[%sm%s", c,
+           log_level_char(r->level), c, W_TIME, W_TIME, shown, c, W_APP, W_APP, app, c, W_TAG, W_TAG, tag, c, body);
 }
 
 static void draw_all(void) {
-  char buf[96];
+  char buf[160];
   out("\x1b[?25l\x1b[0m\x1b[2J");
   macjr_tty_header(s_tty, "System log");
-  snprintf(buf, sizeof(buf), "\x1b[%d;1H %s\x1b[96m%-*s" SEP "\x1b[96m%-*s" SEP "\x1b[96mMessage", ROW_TITLE,
-           SEP, W_APP, "App", W_TAG, "Tag");
+  snprintf(buf, sizeof(buf), "\x1b[%d;1H %s\x1b[96m%-*s" SEP "\x1b[96m%-*s" SEP "\x1b[96m%-*s" SEP "\x1b[96mMessage",
+           ROW_TITLE, SEP, W_TIME, "Time", W_APP, "App", W_TAG, "Tag");
   out(buf);
   snprintf(buf, sizeof(buf), "\x1b[%d;1H\x1b[0;90m %s", ROW_HINT,
            s_count ? "\x82^ open  <-\x98\x83 \x98\x83-> ends  Cx exit" /* В↑ ←ШГ ШГ→ */
@@ -160,10 +179,13 @@ static void show_detail(const log_rec_t *r, int kbd) {
   snprintf(line, sizeof(line), "%s%s%s", app, tag[0] ? " / " : "", tag);
   macjr_tty_window_text(s_tty, &win, 0, level_fg(r->level), false, line);
 
+  stamp(r, line, sizeof(line));
+  macjr_tty_window_text(s_tty, &win, 1, "90", false, line[0] ? line : "(the clock wasn't set)");
+
   /* the text, wrapped at spaces where it can be */
   printable(body, r->body, sizeof(body));
   const char *p = body;
-  for (int y = 2; y < DETAIL_H - 2 && *p; y++) {
+  for (int y = 3; y < DETAIL_H - 2 && *p; y++) {
     int n = (int)strlen(p);
     if (n > DETAIL_TEXT) {
       n = DETAIL_TEXT;

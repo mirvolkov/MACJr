@@ -13,12 +13,13 @@
  * start with (uart_port.h), pins included --
  *
  *   UART(0)  TX 43, RX 44, 115200: the firmware's log line, which shares it
- *   UART(1)  the DB9 port: TX 17, RX 18, RTS 15, CTS 16, 9600, with the
- *            inversion and RTS DB9_CONTROL saved
+ *   UART(1)  the DB9 connector: TX 17, RX 18, 9600, or as DB9_CONTROL or
+ *            a script left the format and inversion since boot; its RTS
+ *            and CTS are wired to 3.3 V and GND, not to the UART
  *   UART(2)  no pins: give tx= and rx=
  *
  * and a pin of -1 is "as it is". The firmware gives the ports back when
- * the script ends (UART0 to the log, UART1 to the DB9 pins without flow
+ * the script ends (UART0 to the log, UART1 to TX 17, RX 18 without flow
  * control, UART2 off); deinit() does it now.
  *
  * Differences: only TX and RX invert (no INV_RTS, INV_CTS); no irq() and
@@ -26,14 +27,14 @@
  * nothing is sent from a transmit buffer (writes wait for room in the
  * 128-byte FIFO), so txbuf= and rxbuf= are taken and ignored. Reading
  * waits in 1 ms sleeps between non-blocking reads, so a script stuck in
- * read() still ends at F+Cx. And two methods more, for RTS as the DB9
- * port's switched power: rts() is whether RTS is asserted, rts(v) asserts
+ * read() still ends at F+Cx. And two methods more, for a port
+ * given those pins: rts() is whether RTS is asserted, rts(v) asserts
  * or releases it (not while it is under flow control); cts() is whether
  * the device asserts CTS.
  *
  *   >>> from machine import UART
  *   >>> u = UART(2, 115200, tx=6, rx=7, timeout=100)
- *   >>> g = UART(1, 9600, timeout=1000); g.rts(1); g.readline()
+ *   >>> g = UART(1, 9600, timeout=1000); g.readline()
  */
 #include "py/mperrno.h"
 #include "py/mphal.h"

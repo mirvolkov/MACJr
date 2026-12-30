@@ -1,5 +1,6 @@
 /*
- * /dev/uart: the DB9 serial port (uart_db9.h) as a Linux tty (hwdev.h).
+ * /dev/uart: the UART on the DB9 connector (uart_port.h) as a Linux tty
+ * (hwdev.h).
  *
  * The settings are the port's, not a descriptor's: they stay after
  * close(), as on Linux. At boot 9600 8N1, bytes as they are. There is no
@@ -7,8 +8,9 @@
  * tcgetattr() shows them off whatever was asked. Carriage returns are
  * translated if c_iflag and c_oflag say so.
  *
- * open() leaves RTS alone (on Linux it asserts it): on this board it can
- * switch a power output. TIOCMBIS and TIOCMBIC move it.
+ * The connector's RTS and CTS are wired to 3.3 V and GND, not to the UART:
+ * CRTSCTS is EINVAL, TIOCM_RTS and TIOCM_CTS move and show nothing real,
+ * unless a script gave the UART pins for them (machine.UART(1, rts=, cts=)).
  *
  * read() follows VMIN and VTIME. It and a write() waiting for room in the
  * FIFO check for a kill, holding nothing.
@@ -33,9 +35,9 @@
 #include "esp_vfs.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
-#include "uart_db9.h"
+#include "uart_port.h"
 
-#define PORT     UART_DB9_NUM
+#define PORT     UART_PORT_DB9
 #define DEV_FDS  8
 #define BREAK_MS 250
 
@@ -538,10 +540,11 @@ static const esp_vfs_fs_ops_t s_dev_ops = {
 };
 
 esp_err_t uartdev_init(void) {
-  if (!uart_port_is_open(PORT)) {
-    return ESP_ERR_INVALID_STATE; /* uart_db9_init() failed */
+  esp_err_t err = uart_port_open(PORT); /* stays open for good */
+  if (err != ESP_OK) {
+    return err;
   }
-  esp_err_t err =
+  err =
     esp_vfs_register_fs(UART_DEV_TTYS, &s_dev_ops, ESP_VFS_FLAG_CONTEXT_PTR | ESP_VFS_FLAG_STATIC, NULL);
   if (err == ESP_OK) {
     devfs_add("uart", false);

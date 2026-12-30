@@ -16,7 +16,7 @@
 #define COLOR_ITEM   "\x1b[0;37m"
 #define COLOR_SELECT "\x1b[0;30;46m" /* black on cyan, as in DOS Navigator */
 
-#define ITEM_MAX 128 /* widest item text, in bytes */
+#define ITEM_MAX 192 /* widest item text, in bytes, escapes included */
 
 void macjr_tty_list_init(macjr_tty_list_t *list, int row, int col, int width, int height,
                          macjr_tty_list_item_t item, void *ctx) {

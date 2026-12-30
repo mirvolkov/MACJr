@@ -62,7 +62,7 @@ extern long long __lshrdi3(long long, int);
 #include "keyboard.h"
 #include "mouse.h"
 #include "ir_tx.h"
-#include "uart_db9.h"
+#include "uart_port.h"
 #include "macjr.h"
 #include "mic.h"
 #include "monitor.h"
@@ -177,7 +177,7 @@ const struct esp_elfsym g_exec_exports[] = {
   ESP_ELFSYM_EXPORT(ir_proto_name),
   ESP_ELFSYM_EXPORT(ir_tx_send),
   ESP_ELFSYM_EXPORT(ir_tx_send_raw),
-  /* the UARTs and the DB9 port (components/hal/uart; upython's machine.UART,
+  /* the UARTs (components/hal/uart; upython's machine.UART,
    * DB9_CONTROL); a port a program opens is given back when it ends */
   EXEC_EXPORT_AS(uart_port_open, exec_uart_port_open),
   ESP_ELFSYM_EXPORT(uart_port_close), /* deinit(): given back now */
@@ -199,8 +199,6 @@ const struct esp_elfsym g_exec_exports[] = {
   ESP_ELFSYM_EXPORT(uart_port_flush_input),
   ESP_ELFSYM_EXPORT(uart_port_write),
   ESP_ELFSYM_EXPORT(uart_port_tx_done),
-  ESP_ELFSYM_EXPORT(uart_db9_init), /* up since boot: says whether it is */
-  ESP_ELFSYM_EXPORT(uart_db9_save),
   ESP_ELFSYM_EXPORT(net_wifi_scan),
   ESP_ELFSYM_EXPORT(net_wifi_connect),
   ESP_ELFSYM_EXPORT(net_wifi_disconnect),

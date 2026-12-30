@@ -10,7 +10,7 @@
  * file from /bin (flash) or the SD card, loaded and run by components/exec, a .py script, run
  * by /bin/UPYTHON.ELF, or a .c source, compiled by /bin/CC.ELF (apps/: MK-52
  * calculator, USB drive, image viewer, IR receiver and sender, Si5351
- * generator, DB9 port, Wi-Fi, mixer, C compiler, games). A program can also be built into
+ * generator, UART logger, Wi-Fi, mixer, C compiler, games). A program can also be built into
  * the firmware while it is developed: pass it to boot_select() as a
  * boot_builtin_t. The navigator comes back as soon as a program ends; F and
  * Cx together kill a program, which is how to leave those that never
@@ -57,7 +57,7 @@
 #include "ir_rx.h"
 #include "ir_tx.h"
 #include "hwdev.h"
-#include "uart_db9.h"
+#include "uart_port.h"
 #include "ds1302.h"
 #include "net.h"
 #include "ota.h"
@@ -270,6 +270,14 @@ static const monitor_page_t s_monitor_page = {
 };
 
 void app_main(void) {
+  /* The clock comes first: files get their dates from it (FatFs), those the
+   * db and the log write below too. The user's time zone is in the db, so
+   * until set_time_zone() the default one serves. */
+  setenv("TZ", TIME_TZ_DEFAULT, 1);
+  tzset();
+  if (ds1302_init() != ESP_OK || ds1302_to_system() != ESP_OK) {
+    ESP_LOGW(TAG, "no time from the DS1302: the clock is unset until NTPDATE");
+  }
   if (sdcard_init() != ESP_OK) {
     ESP_LOGW(TAG, "sdcard_init failed, continuing without SD card");
   } else if (db_init() != ESP_OK) {
@@ -278,6 +286,7 @@ void app_main(void) {
   if (exec_apps_init() != ESP_OK) { /* the programs' flash partition, /bin */
     ESP_LOGW(TAG, "exec_apps_init failed: no programs (/bin)");
   }
+  set_time_zone(); /* from the db; before the log, whose files hold local times */
   if (log_init() != ESP_OK) { /* after the db: the saved records come back */
     ESP_LOGW(TAG, "log_init failed, continuing without /dev/log");
   }
@@ -288,10 +297,6 @@ void app_main(void) {
     ESP_LOGW(TAG, "pipedev_init failed: no pipes");
   }
 
-  set_time_zone();
-  if (ds1302_init() != ESP_OK || ds1302_to_system() != ESP_OK) {
-    ESP_LOGW(TAG, "no time from the DS1302: the clock is unset until NTPDATE");
-  }
   /* Wi-Fi is not started here: F+БП brings it up on demand (see wifi_start). */
 
   if (speaker_init() != ESP_OK) {
@@ -312,8 +317,8 @@ void app_main(void) {
   if (ir_tx_init() != ESP_OK) {
     ESP_LOGW(TAG, "ir_tx_init failed, continuing without IR transmitter");
   }
-  if (uart_db9_init() != ESP_OK) { /* after the db: the saved inversion and RTS */
-    ESP_LOGW(TAG, "uart_db9_init failed, continuing without the DB9 port");
+  if (uart_port_init() != ESP_OK) { /* hwdev_init() opens the DB9 connector's */
+    ESP_LOGW(TAG, "uart_port_init failed, continuing without the UARTs");
   }
 
   macjr_hal_display_t *display = display_hal_init();

@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 
 #include "esp_heap_caps.h"
 #include "esp_log.h"
@@ -17,13 +18,31 @@
 
 #define SHOT_DIR SDCARD_MOUNT_POINT "/SHOTS"
 #define SHOT_MAX 9999
+#define CLOCK_SET 1767225600 /* 2026-01-01: an earlier time means the clock was never set */
 
 static const char *TAG = "screenshot";
 
-/* First free SHOT_DIR/SHOTnnnn.PNG; false if there is none. */
+/* A free name in SHOT_DIR: SHOT-YYYYMMDD-HHMMSS.PNG by the local time (with
+ * -2, -3... for more within a second), or SHOTnnnn.PNG, the first free
+ * number, while the clock isn't set; false if there is none. */
 static bool next_path(char *path, size_t len) {
   static int s_next = 1; /* no need to walk the taken ones again */
   struct stat st;
+  time_t now = time(NULL);
+  if (now >= CLOCK_SET) {
+    struct tm tm;
+    char stamp[20];
+    localtime_r(&now, &tm);
+    strftime(stamp, sizeof(stamp), "%Y%m%d-%H%M%S", &tm);
+    snprintf(path, len, SHOT_DIR "/SHOT-%s.PNG", stamp);
+    for (int i = 2; stat(path, &st) == 0; i++) {
+      if (i > 99) {
+        return false;
+      }
+      snprintf(path, len, SHOT_DIR "/SHOT-%s-%d.PNG", stamp, i);
+    }
+    return true;
+  }
   for (; s_next <= SHOT_MAX; s_next++) {
     snprintf(path, len, SHOT_DIR "/SHOT%04d.PNG", s_next);
     if (stat(path, &st) != 0) {
@@ -74,6 +93,6 @@ bool screenshot_write(macjr_tty_t *tty, uint8_t *rgb, char *msg, size_t len) {
     return fail(msg, len, "Writing the file failed");
   }
   ESP_LOGI(TAG, "saved %s", path);
-  snprintf(msg, len, "%s", path + strlen(SDCARD_MOUNT_POINT) + 1); /* SHOTS/SHOTnnnn.PNG */
+  snprintf(msg, len, "%s", path + strlen(SDCARD_MOUNT_POINT) + 1); /* SHOTS/SHOT-....PNG */
   return true;
 }

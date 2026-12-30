@@ -1,7 +1,7 @@
 /*
  * The log on the SD card (see logdev.h): a text file per program in
- * LOG_DIR, <name>.LOG, a line per record, "<id> <level> <tag> <text>";
- * when it would grow past LOG_FILE_MAX it becomes <name>.OLD (the one
+ * LOG_DIR, <name>.LOG, a line per record, "<id> <date> <time> <level> <tag>
+ * <text>" (no date and time if the clock wasn't set); when it would grow past LOG_FILE_MAX it becomes <name>.OLD (the one
  * before goes) and a new <name>.LOG starts.
  *
  * Saving opens a file, appends, syncs and closes it, so no file stays
@@ -24,6 +24,7 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "esp_heap_caps.h"
@@ -32,8 +33,9 @@
 #define EXT_LOG    ".LOG"
 #define EXT_OLD    ".OLD"
 #define LAST_BYTES 512
-#define TAIL_BYTES 24576 /* LOG_RING lines of ~48 bytes */
-#define LINE_MAX   (12 + 3 + LOG_NAME_MAX + LOG_BODY_MAX + 2)
+#define TAIL_BYTES 32768 /* LOG_RING lines of ~64 bytes */
+#define STAMP_LEN  19    /* "2026-12-30 11:27:26" */
+#define LINE_MAX   (12 + STAMP_LEN + 1 + 3 + LOG_NAME_MAX + LOG_BODY_MAX + 2)
 #define PATH_MAX_  (sizeof(LOG_DIR) + 1 + LOG_NAME_MAX + 4)
 
 static const char *TAG = "log_file";
@@ -61,9 +63,16 @@ static void file_path(char *path, const char *name, const char *ext) {
 
 /* ---- writing ------------------------------------------------------------- */
 
-/* "<id> <L> <tag> <text>\n"; the length. */
+/* "<id> <date> <time> <L> <tag> <text>\n"; the length. */
 static int format_line(const log_rec_t *rec, char *line) {
-  int n = snprintf(line, LINE_MAX, "%lu %c %s ", (unsigned long)rec->id, log_level_char(rec->level),
+  char stamp[STAMP_LEN + 2] = ""; /* with the space after it */
+  if (rec->time) {
+    time_t t = rec->time;
+    struct tm tm;
+    localtime_r(&t, &tm);
+    strftime(stamp, sizeof(stamp), "%Y-%m-%d %H:%M:%S ", &tm);
+  }
+  int n = snprintf(line, LINE_MAX, "%lu %s%c %s ", (unsigned long)rec->id, stamp, log_level_char(rec->level),
                    rec->tag[0] ? rec->tag : "-");
   for (int i = 0; i < rec->len && n < LINE_MAX - 2; i++) {
     unsigned char c = (unsigned char)rec->body[i];
@@ -165,12 +174,39 @@ uint32_t log_file_append(const log_rec_t *recs, int n) {
 
 /* ---- reading ------------------------------------------------------------- */
 
-/* A line ("<id> <L> <tag> <text>", no newline) as a record of `app`. */
+/* The local date and time `p` starts with ("2026-12-30 11:27:26 ") as
+ * seconds since 1970; 0 if it isn't one. */
+static uint32_t parse_stamp(const char *p) {
+  static const char form[] = "dddd-dd-dd dd:dd:dd ";
+  for (int i = 0; form[i]; i++) {
+    if (form[i] == 'd' ? p[i] < '0' || p[i] > '9' : p[i] != form[i]) {
+      return 0; /* the end of the line too: it matches nothing */
+    }
+  }
+  struct tm tm = {
+    .tm_year = atoi(p) - 1900,
+    .tm_mon = atoi(p + 5) - 1,
+    .tm_mday = atoi(p + 8),
+    .tm_hour = atoi(p + 11),
+    .tm_min = atoi(p + 14),
+    .tm_sec = atoi(p + 17),
+    .tm_isdst = -1,
+  };
+  time_t t = mktime(&tm);
+  return t > 0 ? (uint32_t)t : 0;
+}
+
+/* A line ("<id> <date> <time> <L> <tag> <text>", or without the date and
+ * time; no newline) as a record of `app`. */
 static bool parse_line(char *line, const char *app, log_rec_t *rec) {
   char *p;
   unsigned long id = strtoul(line, &p, 10);
   if (id == 0 || p == line || *p++ != ' ' || !*p) {
     return false;
+  }
+  uint32_t t = parse_stamp(p);
+  if (t) {
+    p += STAMP_LEN + 1;
   }
   const char *lv = strchr(LOG_LEVELS, *p);
   if (!lv || *p == '\0' || p[1] != ' ') {
@@ -187,6 +223,7 @@ static bool parse_line(char *line, const char *app, log_rec_t *rec) {
   *p++ = '\0';
   memset(rec, 0, LOG_REC_HEAD);
   rec->id = (uint32_t)id;
+  rec->time = t;
   rec->level = (uint8_t)(lv - LOG_LEVELS);
   snprintf(rec->app, LOG_NAME_MAX, "%s", app);
   snprintf(rec->tag, LOG_NAME_MAX, "%s", strcmp(tag, "-") == 0 ? "" : tag);

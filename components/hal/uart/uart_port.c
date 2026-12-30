@@ -34,7 +34,7 @@ typedef struct {
 /* As the board has them at boot (uart_port.h). */
 static const port_t s_boot[UART_PORTS] = {
     [0] = {false, {43, 44, -1, -1}, {115200, 8, 'N', 1}, 0, 0, false, false, false},
-    [1] = {false, {17, 18, 15, 16}, {9600, 8, 'N', 1}, 0, 0, false, false, false},
+    [1] = {false, {17, 18, -1, -1}, {9600, 8, 'N', 1}, 0, 0, false, false, false},
     [2] = {false, {-1, -1, -1, -1}, {115200, 8, 'N', 1}, 0, 0, false, false, false},
 };
 
@@ -203,10 +203,17 @@ void uart_port_close(int port) {
   if (st->open) {
     uart_wait_tx_done(port, pdMS_TO_TICKS(50)); /* what is in the FIFO goes out */
   }
-  if (port == 1) {
-    /* the DB9 port: its pins, no flow control; format, inversion, RTS stay */
-    st->pins = s_boot[1].pins;
+  if (port == UART_PORT_DB9) {
+    /* its pins, no flow control; the format and inversion stay */
+    if (st->pins.rts >= 0) { /* a program's: stop driving it */
+      gpio_reset_pin(st->pins.rts);
+    }
+    if (st->pins.cts >= 0) {
+      gpio_reset_pin(st->pins.cts);
+    }
+    st->pins = s_boot[port].pins;
     st->flow = 0;
+    st->rts = false;
     st->loop = st->brk = false;
     apply_config(port, st);
     apply_pins(port, &st->pins);

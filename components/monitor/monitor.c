@@ -44,7 +44,7 @@
 
 /* The window that shows a screenshot's outcome */
 #define NOTICE_MS 1000
-#define NOTICE_W  30 /* frame included */
+#define NOTICE_W  36 /* frame included; fits "SHOTS/SHOT-20261230-111451-2.PNG" */
 #define NOTICE_H  5
 
 static const char *TAG = "monitor";

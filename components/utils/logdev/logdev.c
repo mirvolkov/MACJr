@@ -18,6 +18,7 @@
 #include <string.h>
 #include <sys/select.h>
 #include <sys/stat.h>
+#include <time.h>
 
 #include "devfs.h"
 #include "esp_heap_caps.h"
@@ -31,6 +32,7 @@
 #define FLUSH_BATCH     32 /* records saved per store call */
 #define FLUSH_STACK     4096
 #define FLUSH_PRIO      2
+#define CLOCK_SET       1767225600 /* 2026-01-01: an earlier time means the clock was never set */
 
 static const char *TAG = "log";
 
@@ -124,6 +126,9 @@ static int add(int level, const char *tag, const char *text, size_t len) {
   copy_name(rec.tag, tag);
   memcpy(rec.body, text, len);
   rec.body[len] = '\0';
+
+  time_t now = time(NULL);
+  rec.time = now >= CLOCK_SET ? (uint32_t)now : 0;
 
   xSemaphoreTake(s_lock, portMAX_DELAY);
   rec.id = s_next;

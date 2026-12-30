@@ -76,8 +76,9 @@ bool monitor_temperature(float *celsius);
  * between them without ending up in the picture. screenshot_grab() copies
  * what the panel shows (fast: from the screen's copy in PSRAM) and returns
  * the RGB888 image, or NULL with the reason in `msg`. screenshot_write()
- * saves it as SHOTS/SHOTnnnn.PNG on the SD card (slow: PNG encoding and
- * the card) and frees it; true with the file ("SHOTS/SHOT0008.PNG") in
+ * saves it on the SD card as SHOTS/SHOT-YYYYMMDD-HHMMSS.PNG (SHOTnnnn.PNG
+ * while the clock isn't set; slow: PNG encoding and the card) and frees
+ * it; true with the file ("SHOTS/SHOT-20261230-111451.PNG") in
  * `msg`, false with the reason. SCREENSHOT_KEY does both, showing a
  * "Taking screenshot" window meanwhile and then the outcome for a second. */
 uint8_t *screenshot_grab(macjr_tty_t *tty, char *msg, size_t len);

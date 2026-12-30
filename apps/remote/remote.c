@@ -21,7 +21,7 @@
  *   type TEXT       type TEXT (\n: В↑; digits as the digit keys)
  *   key NAME|CODE   a key: enter esc bs up down left right home end, or its code
  *   wait MS         wait
- *   shot            a screenshot (F + ↑↓): SHOTS/SHOTnnnn.PNG on the card
+ *   shot            a screenshot (F + ↑↓): SHOTS/SHOT-<date>-<time>.PNG
  *   get FILE        send FILE to the host in base64 pages (below)
  *   mem             free internal RAM and PSRAM, the largest internal block
  *

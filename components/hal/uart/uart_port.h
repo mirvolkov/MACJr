@@ -18,11 +18,15 @@ extern "C" {
  *   0     the firmware's log: TX 43, RX 44,        TX 43, RX 44, 115200 8N1,
  *         115200 8N1, no driver                    nothing inverted, no flow
  *                                                  control, driver removed
- *   1     the DB9 port (uart_db9.h): TX 17, RX 18, the DB9 pins, no flow
- *         RTS 15, CTS 16, 9600 8N1, driver for     control; the format, the
- *         good                                     inversion and RTS stay
+ *   1     the DB9 connector: TX 17, RX 18,         TX 17, RX 18, no RTS and
+ *         9600 8N1, nothing inverted; driver       CTS, no flow control; the
+ *         for good (/dev/uart, components/exec)    format and inversion stay
  *   2     unused, no pins                          driver removed, its pins
  *                                                  reset
+ *
+ * The DB9 connector has 3.3 V TTL levels (an RS-232 device needs a level
+ * shifter such as a MAX3232 in between). Its RTS and CTS pins are wired to
+ * 3.3 V and GND: no GPIO belongs to them, and none may drive them.
  *
  * A program opens a port (uart_port_open(): the driver, with a 1 KB
  * receive buffer, if it isn't there) and sets it up; when the last
@@ -38,6 +42,7 @@ extern "C" {
  */
 
 #define UART_PORTS    3
+#define UART_PORT_DB9 1 /* the one on the DB9 connector */
 #define UART_PIN_KEEP (-1) /* in uart_port_pins_t: leave that pin as it is */
 
 /* The signals; TXD and RXD are also the bits of an inversion mask. */
@@ -69,8 +74,8 @@ typedef struct {
   uint8_t stop_bits; /* 1 or 2 */
 } uart_port_format_t;
 
-/* Set up the ports' locks and state. At boot, before anything else here
- * (uart_db9_init() calls it); again does nothing. */
+/* Set up the ports' locks and state. At boot, before anything else here;
+ * again does nothing. */
 esp_err_t uart_port_init(void);
 
 /* Make sure port's driver is there (the port as it is: see the table).

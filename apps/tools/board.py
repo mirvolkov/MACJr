@@ -259,10 +259,10 @@ class Board:
         return len(data)
 
 
-def newest_shot(b):
-    text = b.run("ls /sdcard/SHOTS")
-    names = re.findall(r"SHOT(\d{4})\.PNG", text, re.I)
-    return max(int(n) for n in names) if names else 0
+def shots(b):
+    """The screenshots on the card: SHOT-YYYYMMDD-HHMMSS[-n].PNG, or SHOTnnnn.PNG
+    from when the clock wasn't set."""
+    return set(re.findall(r"SHOT[-\d]+\.PNG", b.run("ls /sdcard/SHOTS"), re.I))
 
 
 def main():
@@ -283,18 +283,19 @@ def main():
         n = b.get(a.args[0], a.args[1])
         print("%s: %d bytes" % (a.args[1], n))
     elif a.cmd == "shot":
-        before = newest_shot(b)
+        before = shots(b)
         b.run("remote shot")
         for _ in range(30):
             time.sleep(0.5)
-            now = newest_shot(b)
-            if now > before:
+            new = shots(b) - before
+            if new:
                 break
         else:
             raise SystemExit("no new screenshot")
         time.sleep(0.5)
-        n = b.get("/sdcard/SHOTS/SHOT%04d.PNG" % now, a.args[0])
-        print("%s: SHOT%04d.PNG, %d bytes" % (a.args[0], now, n))
+        name = max(new)
+        n = b.get("/sdcard/SHOTS/" + name, a.args[0])
+        print("%s: %s, %d bytes" % (a.args[0], name, n))
     elif a.cmd == "exit":
         b.send("exit\r")
         b.quiet(0.3, 2)

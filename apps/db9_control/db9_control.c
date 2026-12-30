@@ -1,114 +1,105 @@
 /*
- * DB9_CONTROL.ELF -- the external DB9 serial port (components/hal/uart).
+ * DB9_CONTROL.ELF -- a logger for the DB9 port's UART (UART1, TX 17, RX 18;
+ * components/hal/uart): shows what comes in, sends lines typed.
  *
- *   ═════════════[DB9 port]══════════════
+ *   ═══════════════[DB9 UART]═══════════════
+ *    9600 8N1  normal
+ *   ─RX────────────────────────────────1234─
+ *   $GPRMC,102030.00,V,,,,,,,291226,,,N*7C
+ *   ...
+ *   ─TX──────────────────────────────────12─
+ *   at+version
+ *   > at_
+ *    П>x x>П rate  С/П invert  В↑ send
+ *    ШГ del  Cx back
  *
- *   Pin      Lvl State                Inv
- *   > 3 TXD   H  idle
- *     2 RXD   L  space                INV
- *     7 RTS   L  POWER ON
- *     8 CTS   H  inactive
- *     5 GND      ground
+ * RX: received text, the newest at the bottom; CR, LF or both end a line,
+ * a byte that isn't printable ASCII shows as a dot. TX: the last line sent
+ * and the one being typed. В↑ sends it with CR LF after it (an empty one:
+ * just CR LF). The numbers are bytes received and sent.
  *
- *   UART1  9600 8N1
+ * П→x and x→П step the rate through s_rates; С/П steps the logic level
+ * inversion: none, both data lines, RX only, TX only (Tab too, for a
+ * keyboard without С/П). Data bits, parity and stop bits
+ * are the port's (8N1 unless a script changed them).
  *
- *   П>x x>П pin  В↑ invert  С/П power
- *   Cx exit
- *
- * Left is the DB9 pin, right its state: the level on the pin
- * (read back every POLL_MS, so RXD and CTS follow the line), what that
- * level means to the UART, and for TXD and RXD whether
- * uart_set_line_inverse() inverts them. В↑ toggles the inversion of the
- * selected data line; RTS and CTS are never inverted.
- *
- * RTS is a switched power output (through a transistor driver on the
- * board): С/П asserts or releases it. Asserted RTS is a low pad, as
- * RS-232's convention has it, so the driver switches on a low input (a
- * PNP or P-MOSFET high side). The pad level is shown, so it's clear what
- * the driver sees. CTS is an input: active is a low pad. Without flow control CTS only shows; a script
- * may turn it on (machine.UART(1, flow=...)), and the screen says so until
- * the script ends and the port is given back.
- *
- * The port is the firmware's and stays as it is after the program ends
- * (the power stays on). What is set here is also saved (uart_db9_save())
- * and comes back at the next boot: SAVE_MS after the last key and on
- * exit, since a write to the SD card takes a few hundred ms and would
- * hold up every switch. A Python script (machine.UART(1))
- * changes the same port; the screen shows what it did.
- *
- * Every change goes to /dev/log with the tag "db9".
+ * Rate and inversion are saved on exit (db9_rate, db9_inv in the config
+ * store) and set again at the next start of this program; until a restart
+ * of the board they also hold for /dev/uart and machine.UART(1).
  */
 #include <fcntl.h>
 #include <stdarg.h>
 #include <stdbool.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/select.h>
 #include <unistd.h>
 
+#include "db.h"
 #include "keyboard.h"
 #include "logdev.h"
 #include "macjr.h"
 #include "monitor.h"
-#include "uart_db9.h"
+#include "uart_port.h"
 
-#define DB9        UART_DB9_NUM
-#define KEY_UP     KEY_MK_P_TO_X /* П→x */
-#define KEY_DOWN   KEY_MK_X_TO_P /* x→П */
-#define KEY_INV    KEY_MK_ENTER  /* В↑ */
-#define KEY_POWER  KEY_MK_SP     /* С/П */
-#define KEY_BACK   KEY_ESC       /* Cx */
-#define POLL_MS    100           /* how often the pads are read */
-#define SAVE_MS    2000          /* settings saved this long after the last change */
+#define PORT       UART_PORT_DB9
+#define KEY_FASTER KEY_MK_P_TO_X   /* П→x */
+#define KEY_SLOWER KEY_MK_X_TO_P   /* x→П */
+#define KEY_INV    KEY_MK_SP       /* С/П */
+#define KEY_SEND   KEY_MK_ENTER    /* В↑ */
+#define KEY_DEL    KEY_MK_STEP_BCK /* ←ШГ */
+#define KEY_BACK   KEY_ESC         /* Cx */
 
-#define ROW_TITLE  3
-#define ROW_PIN    4 /* the first pin; the others below */
-#define ROW_FORMAT (ROW_PIN + N_PINS + 1)
-#define ROW_MSG    (macjr_tty_rows(s_tty) - 2)
-#define ROW_HINT   (macjr_tty_rows(s_tty) - 1) /* the two bottom rows */
-#define COL_LEVEL  11
-#define COL_STATE  14
-#define COL_INV    (macjr_tty_cols(s_tty) - 3) /* "INV", right-aligned */
+#define DB_RATE    "db9_rate"
+#define DB_INV     "db9_inv"
 
-#define SIG_GND    UART_SIGNALS /* the row after the signals */
+#define POLL_MS    10 /* the driver's 1 KB buffer fills in 40 ms at 256000 */
+#define DRAW_MS    60 /* the screen redrawn at most this often */
 
-typedef struct {
-  int db9; /* the connector's pin number */
-  const char *name;
-} pin_t;
+#define ROW_STATUS 2
+#define ROW_RX     3 /* the field's top bar, the text below it */
+#define ROW_TX     (macjr_tty_rows(s_tty) - 4)
+#define ROW_SENT   (ROW_TX + 1)
+#define ROW_INPUT  (ROW_TX + 2)
+#define ROW_HINT   (ROW_TX + 3) /* the two bottom rows */
 
-static const pin_t s_pins[] = {
-    [UART_SIG_TXD] = {3, "TXD"}, [UART_SIG_RXD] = {2, "RXD"}, [UART_SIG_RTS] = {7, "RTS"},
-    [UART_SIG_CTS] = {8, "CTS"}, [SIG_GND] = {5, "GND"},
-};
-#define N_PINS ((int)(sizeof(s_pins) / sizeof(s_pins[0])))
-#define N_SEL  UART_SIGNALS /* the rows that can be selected: GND can't */
+#define RX_ROWS    64 /* received lines kept: more than any screen's field */
+#define RX_COLS    160
+#define TX_MAX     120
 
 static const char *TAG = "db9";
 
+/* 256000: the HLK-LD24xx radars' */
+static const uint32_t s_rates[] = {1200,  2400,   4800,   9600,   19200,  38400,
+                                   57600, 115200, 230400, 256000, 460800, 921600};
+#define N_RATES ((int)(sizeof(s_rates) / sizeof(s_rates[0])))
+
 static macjr_tty_t *s_tty;
 static bool s_ok; /* the port is up */
-/* as last drawn, to redraw what changed */
-static int s_level[UART_SIGNALS];
-static unsigned s_inv;
-static bool s_rts;
-static uart_port_format_t s_fmt;
-static unsigned s_flow;
-static bool s_moved; /* a script moved UART1 off the DB9 pins */
-static int s_sel;
 static const char *s_msg;
-static bool s_dirty;        /* changed since the last save */
-static unsigned s_changed;  /* sys_millis() of the last change */
+static bool s_redraw;
+
+static char s_rx[RX_ROWS][RX_COLS + 1]; /* a ring of lines */
+static int s_last;                      /* the newest line */
+static int s_col;                       /* its length */
+static bool s_eol;                      /* it is complete: the next byte starts a new one */
+static bool s_cr;                       /* the last byte was CR: an LF after it is part of it */
+static unsigned s_rx_bytes, s_tx_bytes;
+
+static char s_sent[TX_MAX + 1];
+static char s_input[TX_MAX + 1];
+static int s_len;
 
 static void out(const char *s) {
   macjr_tty_write(s_tty, s, strlen(s));
 }
 
-/* Move to row r, column c (1-based), print the formatted text. */
-static void at(int r, int c, const char *fmt, ...) __attribute__((format(printf, 3, 4)));
-static void at(int r, int c, const char *fmt, ...) {
-  char buf[96];
-  int n = snprintf(buf, sizeof(buf), "\x1b[%d;%dH", r, c);
+/* Clear row r, print the formatted text at its start. */
+static void row(int r, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+static void row(int r, const char *fmt, ...) {
+  char buf[RX_COLS + 64];
+  int n = snprintf(buf, sizeof(buf), "\x1b[%d;1H\x1b[0m\x1b[K", r);
   va_list ap;
   va_start(ap, fmt);
   vsnprintf(buf + n, sizeof(buf) - n, fmt, ap);
@@ -116,240 +107,324 @@ static void at(int r, int c, const char *fmt, ...) {
   out(buf);
 }
 
-static bool inverted(int sig) {
-  return s_inv & UART_INV(sig);
+/* ---- the received text ---- */
+
+static int rx_width(void) {
+  int cols = macjr_tty_cols(s_tty);
+  return cols < RX_COLS ? cols : RX_COLS;
+}
+
+static void rx_new_line(void) {
+  s_last = (s_last + 1) % RX_ROWS;
+  s_rx[s_last][0] = '\0';
+  s_col = 0;
+}
+
+static void rx_byte(uint8_t c) {
+  bool lf_of_cr = c == '\n' && s_cr;
+  s_cr = c == '\r';
+  if (lf_of_cr) {
+    return;
+  }
+  if (s_eol || (s_col >= rx_width() && c != '\r' && c != '\n')) {
+    rx_new_line();
+    s_eol = false;
+  }
+  if (c == '\r' || c == '\n') {
+    s_eol = true;
+    return;
+  }
+  s_rx[s_last][s_col++] = c >= 32 && c < 127 ? (char)c : '\xFA'; /* · */
+  s_rx[s_last][s_col] = '\0';
+}
+
+/* Take what has come in. */
+static void receive(void) {
+  uint8_t buf[256];
+  size_t n;
+  for (int i = 0; i < 8 && (n = uart_port_read(PORT, buf, sizeof(buf))) > 0; i++) {
+    for (size_t k = 0; k < n; k++) {
+      rx_byte(buf[k]);
+    }
+    s_rx_bytes += n;
+    s_redraw = true;
+  }
 }
 
 /* ---- drawing ---- */
 
-/* What signal sig's pad level means to the UART, with its colour. */
-static const char *state_of(int sig, int level) {
-  int logic = level ^ (inverted(sig) ? 1 : 0); /* the level the UART sees */
-  switch (sig) {
-  case UART_SIG_TXD:
-    return logic ? "\x1b[37midle" : "\x1b[93mbreak";
-  case UART_SIG_RXD:
-    return logic ? "\x1b[37midle" : "\x1b[93mspace";
-  case UART_SIG_RTS:
-    if (s_flow & UART_FLOW_RTS) {
-      return logic ? "\x1b[37mflow: wait" : "\x1b[37mflow: send";
-    }
-    return s_rts ? "\x1b[92mPOWER ON" : "\x1b[90moff";
-  case UART_SIG_CTS:
-    return logic ? "\x1b[90minactive" : "\x1b[92mactive";
-  default:
-    return "";
+/* A field's top bar: ─RX──────1234─ */
+static void draw_bar(int r, const char *name, unsigned count) {
+  char num[12];
+  int len = snprintf(num, sizeof(num), "%u", count);
+  row(r, "\x1b[90m\xC4\x1b[96m%s\x1b[90m", name);
+  for (int i = macjr_tty_cols(s_tty) - 2 - (int)strlen(name) - len; i > 0; i--) {
+    out("\xC4");
   }
+  out(num);
+  out("\xC4");
 }
 
-static void draw_pin(int i) {
-  const pin_t *p = &s_pins[i];
-  int r = ROW_PIN + i;
-  bool sel = i == s_sel;
-  at(r, 1, "\x1b[0m\x1b[K%s%s%d %s", sel ? "\x1b[93m> " : "  ", sel ? "\x1b[93m" : "\x1b[96m", p->db9, p->name);
-  if (i == SIG_GND) {
-    at(r, COL_STATE, "\x1b[90mground");
-    return;
-  }
-  if (!s_ok) {
-    return;
-  }
-  int level = s_level[i];
-  at(r, COL_LEVEL, "%s", level ? "\x1b[97mH" : "\x1b[34mL");
-  at(r, COL_STATE, "%s", state_of(i, level));
-  if (inverted(i)) {
-    at(r, COL_INV, "\x1b[95mINV");
-  }
-}
+static void draw(void) {
+  int cols = macjr_tty_cols(s_tty);
+  uart_port_format_t fmt;
+  uart_port_get_format(PORT, &fmt);
+  unsigned inv = uart_port_inverse(PORT);
 
-static bool moved(void) {
-  uart_port_pins_t p;
-  uart_port_get_pins(DB9, &p);
-  return p.tx != UART_DB9_GPIO_TXD || p.rx != UART_DB9_GPIO_RXD || p.rts != UART_DB9_GPIO_RTS ||
-         p.cts != UART_DB9_GPIO_CTS;
-}
+  out("\x1b[?25l");
+  macjr_tty_header(s_tty, "DB9 UART");
+  if (s_msg) {
+    row(ROW_STATUS, "\x1b[91m %s", s_msg);
+  } else {
+    row(ROW_STATUS, "\x1b[97m %lu %u%c%u  %s", (unsigned long)fmt.baud, fmt.data_bits, fmt.parity, fmt.stop_bits,
+        inv == 0                        ? "\x1b[37mnormal"
+        : inv == UART_INV_ALL           ? "\x1b[95minverted"
+        : inv == UART_INV(UART_SIG_TXD) ? "\x1b[95mTX inverted"
+                                        : "\x1b[95mRX inverted");
+  }
 
-static void draw_format(void) {
-  if (!s_ok) {
-    return;
+  draw_bar(ROW_RX, "RX", s_rx_bytes);
+  int rows = ROW_TX - ROW_RX - 1;
+  for (int i = 0; i < rows; i++) { /* the newest at the bottom */
+    int back = rows - 1 - i;
+    const char *text = back < RX_ROWS ? s_rx[(s_last + RX_ROWS - back) % RX_ROWS] : "";
+    row(ROW_RX + 1 + i, "\x1b[37m%.*s", cols, text);
   }
-  at(ROW_FORMAT, 1, "\x1b[0m\x1b[K\x1b[90mUART%d  \x1b[37m%lu %u%c%u", UART_DB9_NUM, (unsigned long)s_fmt.baud,
-     s_fmt.data_bits, s_fmt.parity, s_fmt.stop_bits);
-  if (s_flow) {
-    out(s_flow == UART_FLOW_ALL ? "  RTS/CTS flow" : s_flow & UART_FLOW_RTS ? "  RTS flow" : "  CTS flow");
-  }
-  at(ROW_FORMAT + 1, 1, "\x1b[0m\x1b[K\x1b[93m%s", s_moved ? "UART1 moved off the DB9 pins" : "");
-}
 
-static void draw_all(void) {
-  out("\x1b[?25l\x1b[0m\x1b[2J");
-  macjr_tty_header(s_tty, "DB9 port");
-  at(ROW_TITLE, 1, "\x1b[90mPin");
-  at(ROW_TITLE, COL_LEVEL - 1, "Lvl State");
-  at(ROW_TITLE, COL_INV, "Inv");
-  for (int i = 0; i < N_PINS; i++) {
-    draw_pin(i);
-  }
-  draw_format();
-  const char *msg = s_ok ? s_msg : "The DB9 port is not up";
-  at(ROW_MSG, 1, "\x1b[91m%s", msg ? msg : "");
-  at(ROW_HINT, 1, "\x1b[90m \x8F>x x>\x8F pin  \x82^ invert  \x91/\x8F power"); /* П В↑ С/П */
-  at(ROW_HINT + 1, 1, "\x1b[90m Cx exit");
-  out("\x1b[0m");
+  draw_bar(ROW_TX, "TX", s_tx_bytes);
+  row(ROW_SENT, "\x1b[90m%.*s", cols, s_sent);
+  int room = cols - 4; /* "> ", the cursor and a free last column */
+  int skip = s_len > room ? s_len - room : 0;
+  row(ROW_INPUT, "\x1b[93m> \x1b[97m%s\x1b[93m_", s_input + skip);
+
+  row(ROW_HINT, "\x1b[90m \x8F>x x>\x8F rate  \x91/\x8F invert  \x82^ send"); /* П С/П В↑ */
+  row(ROW_HINT + 1, "\x1b[90m \x98\x83 del  Cx back\x1b[0m");                /* ШГ */
   macjr_display_flush(s_tty);
 }
 
-/* Read the pads and the port's settings (a script may change them too);
- * redraw what changed. */
-static void poll_port(void) {
-  if (!s_ok) {
+/* ---- settings ---- */
+
+static void set_rate(uint32_t rate) {
+  uart_port_format_t fmt;
+  uart_port_get_format(PORT, &fmt);
+  if (fmt.baud == rate) {
     return;
   }
-  bool all = uart_port_inverse(DB9) != s_inv || uart_port_rts(DB9) != s_rts || uart_port_flow(DB9) != s_flow;
-  s_inv = uart_port_inverse(DB9);
-  s_rts = uart_port_rts(DB9);
-  if (uart_port_flow(DB9) != s_flow || moved() != s_moved) {
-    s_flow = uart_port_flow(DB9);
-    s_moved = moved();
-    draw_format();
+  fmt.baud = rate;
+  if (uart_port_set_format(PORT, &fmt) != ESP_OK) {
+    s_msg = "Setting the rate failed";
+    log_write(LOG_ERROR, TAG, "rate %lu failed", (unsigned long)rate);
+    return;
   }
-  bool changed = false;
-  for (int i = 0; i < N_SEL; i++) {
-    int level = uart_port_level(DB9, i);
-    if (all || level != s_level[i]) {
-      s_level[i] = level;
-      draw_pin(i);
-      changed = true;
+  log_write(LOG_INFO, TAG, "rate %lu", (unsigned long)rate);
+}
+
+/* The next rate up (dir 1) or down (-1) from the port's, which may be one
+ * that isn't in the list. */
+static void step_rate(int dir) {
+  uart_port_format_t fmt;
+  uart_port_get_format(PORT, &fmt);
+  for (int i = dir > 0 ? 0 : N_RATES - 1; i >= 0 && i < N_RATES; i += dir) {
+    if (dir > 0 ? s_rates[i] > fmt.baud : s_rates[i] < fmt.baud) {
+      set_rate(s_rates[i]);
+      return;
     }
   }
+}
+
+static void set_inverse(unsigned mask) {
+  if (uart_port_inverse(PORT) == mask) {
+    return;
+  }
+  if (uart_port_set_inverse(PORT, mask) != ESP_OK) {
+    s_msg = "Inverting failed";
+    log_write(LOG_ERROR, TAG, "inverting failed");
+    return;
+  }
+  log_write(LOG_INFO, TAG, "TX %s, RX %s", mask & UART_INV(UART_SIG_TXD) ? "inverted" : "normal",
+            mask & UART_INV(UART_SIG_RXD) ? "inverted" : "normal");
+}
+
+static bool load(const char *key, unsigned *v) {
+  char buf[12];
+  if (db_read(key, buf, sizeof(buf)) != ESP_OK) {
+    return false;
+  }
+  char *end;
+  *v = (unsigned)strtoul(buf, &end, 10);
+  return end != buf && !*end;
+}
+
+/* A write goes to the card and waits for it: only when the value changed. */
+static void save(const char *key, unsigned v) {
+  unsigned was;
+  if (load(key, &was) && was == v) {
+    return;
+  }
+  char buf[12];
+  snprintf(buf, sizeof(buf), "%u", v);
+  esp_err_t err = db_update(key, buf);
+  if (err == ESP_ERR_NOT_FOUND) {
+    err = db_create(key, buf);
+  }
+  if (err != ESP_OK) {
+    log_write(LOG_ERROR, TAG, "saving %s failed", key);
+  }
+}
+
+static void load_settings(void) {
+  unsigned v;
+  if (load(DB_RATE, &v) && v > 0) {
+    set_rate(v);
+  }
+  if (load(DB_INV, &v)) {
+    set_inverse(v & UART_INV_ALL);
+  }
+}
+
+static void save_settings(void) {
   uart_port_format_t fmt;
-  uart_port_get_format(DB9, &fmt);
-  if (memcmp(&fmt, &s_fmt, sizeof(fmt)) != 0) {
-    s_fmt = fmt;
-    draw_format();
-    changed = true;
-  }
-  if (changed) {
-    out("\x1b[0m");
-    macjr_display_flush(s_tty);
-  }
+  uart_port_get_format(PORT, &fmt);
+  save(DB_RATE, fmt.baud);
+  save(DB_INV, uart_port_inverse(PORT));
 }
 
 /* ---- keys ---- */
 
-static bool invertible(int sig) {
-  return UART_INV_ALL & UART_INV(sig);
+/* The character key `code` types, 0 if none. */
+static char char_of(uint8_t code) {
+  static const struct {
+    uint8_t code;
+    char c;
+  } keys[] = {
+      {KEY_MK_0, '0'},   {KEY_MK_1, '1'},   {KEY_MK_2, '2'},    {KEY_MK_3, '3'},     {KEY_MK_4, '4'},   {KEY_MK_5, '5'},
+      {KEY_MK_6, '6'},   {KEY_MK_7, '7'},   {KEY_MK_8, '8'},    {KEY_MK_9, '9'},     {KEY_MK_DOT, '.'}, {KEY_MK_NEG, '-'},
+      {KEY_MK_PLUS, '+'}, {KEY_MK_MINUS, '-'}, {KEY_MK_MUL, '*'}, {KEY_MK_DIV, '/'},
+  };
+  if (code >= 32 && code < 127) {
+    return (char)code; /* K + key, or a USB keyboard */
+  }
+  for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); i++) {
+    if (keys[i].code == code) {
+      return keys[i].c;
+    }
+  }
+  return 0;
 }
 
-static void toggle_inverse(void) {
-  if (!invertible(s_sel)) {
-    s_msg = "Only TXD and RXD invert";
-    return;
+static void send_bytes(const char *p, size_t len) {
+  while (len > 0) {
+    size_t n = uart_port_write(PORT, p, len);
+    p += n;
+    len -= n;
+    s_tx_bytes += n;
+    if (n == 0) { /* the FIFO is full */
+      receive();
+      sys_delay(1);
+    }
   }
-  unsigned inv = s_inv ^ UART_INV(s_sel);
-  if (uart_port_set_inverse(DB9, inv) != ESP_OK) {
-    s_msg = "Inverting failed";
-    log_write(LOG_ERROR, TAG, "%s: inverting failed", s_pins[s_sel].name);
-    return;
-  }
-  s_inv = inv;
-  log_write(LOG_INFO, TAG, "%s %s", s_pins[s_sel].name, inverted(s_sel) ? "inverted" : "normal");
-  s_dirty = true;
-  s_changed = sys_millis();
 }
 
-static void toggle_power(void) {
-  if (uart_port_set_rts(DB9, !s_rts) != ESP_OK) {
-    s_msg = s_flow & UART_FLOW_RTS ? "RTS is under flow control" : "Switching RTS failed";
-    log_write(LOG_ERROR, TAG, "switching the power %s failed", s_rts ? "off" : "on");
-    return;
-  }
-  s_rts = !s_rts;
-  log_write(LOG_INFO, TAG, "power %s", s_rts ? "on" : "off");
-  s_dirty = true;
-  s_changed = sys_millis();
+static void send_input(void) {
+  send_bytes(s_input, (size_t)s_len);
+  send_bytes("\r\n", 2);
+  strcpy(s_sent, s_input);
+  s_input[0] = '\0';
+  s_len = 0;
 }
 
 /* Handle a key; false when the program should end. */
 static bool on_key(uint8_t code) {
+  if (code == KEY_BACK) {
+    if (s_len == 0) {
+      return false;
+    }
+    s_input[0] = '\0';
+    s_len = 0;
+    return true;
+  }
+  if (!s_ok) {
+    return true;
+  }
   s_msg = NULL;
-  if (code == KEY_UP) {
-    s_sel = (s_sel + N_SEL - 1) % N_SEL;
-  } else if (code == KEY_DOWN) {
-    s_sel = (s_sel + 1) % N_SEL;
-  } else if (code == KEY_INV && s_ok) {
-    toggle_inverse();
-  } else if (code == KEY_POWER && s_ok) {
-    toggle_power();
-  } else if (code == KEY_BACK) {
-    return false;
+  char c = char_of(code);
+  if (c) {
+    if (s_len < TX_MAX) {
+      s_input[s_len++] = c;
+      s_input[s_len] = '\0';
+    }
+  } else if (code == KEY_DEL || code == '\b' || code == 127) {
+    if (s_len > 0) {
+      s_input[--s_len] = '\0';
+    }
+  } else if (code == KEY_SEND) {
+    send_input();
+  } else if (code == KEY_FASTER) {
+    step_rate(1);
+  } else if (code == KEY_SLOWER) {
+    step_rate(-1);
+  } else if (code == KEY_INV || code == '\t') {
+    set_inverse((uart_port_inverse(PORT) + 3) & UART_INV_ALL); /* 0, both, RX, TX */
   }
   return true;
+}
+
+/* A key, waiting for one up to POLL_MS; -1 if none came. */
+static int wait_key(int fd) {
+  if (fd < 0) {
+    sys_delay(POLL_MS);
+    return -1;
+  }
+  fd_set keys;
+  FD_ZERO(&keys);
+  FD_SET(fd, &keys);
+  struct timeval timeout = {.tv_sec = 0, .tv_usec = POLL_MS * 1000};
+  uint8_t k;
+  if (select(fd + 1, &keys, NULL, NULL, &timeout) > 0 && read(fd, &k, 1) == 1) {
+    return k;
+  }
+  return -1;
 }
 
 int main(int argc, char *argv[], macjr_tty_t *tty) {
   (void)argc;
   (void)argv;
   s_tty = tty;
-  s_sel = 0;
-  s_msg = NULL;
-  s_dirty = false;
-  s_ok = uart_db9_init() == ESP_OK; /* up since boot: only says so */
-  if (s_ok) {
-    s_inv = uart_port_inverse(DB9);
-    s_rts = uart_port_rts(DB9);
-    uart_port_get_format(DB9, &s_fmt);
-    s_flow = uart_port_flow(DB9);
-    s_moved = moved();
-    for (int i = 0; i < N_SEL; i++) {
-      s_level[i] = uart_port_level(DB9, i);
-    }
-  } else {
-    log_write(LOG_ERROR, TAG, "the DB9 port is not up");
-  }
-  draw_all();
-
+  /* Before the config store: opened after the first db_read() since boot,
+   * the keyboard gave no keys (seen on the board, cause not found). */
   int fd = open(KBD_DEV_PATH, O_RDONLY);
-  bool monitor_was_open = false;
+  s_ok = uart_port_open(PORT) == ESP_OK; /* open since boot: only says so */
+  if (s_ok) {
+    load_settings();
+  } else {
+    s_msg = "The UART is not up";
+    log_write(LOG_ERROR, TAG, "the UART is not up");
+  }
+  out("\x1b[0m\x1b[2J");
+  draw();
+
+  unsigned drawn = sys_millis();
   for (;;) {
-    int key = -1;
-    if (fd >= 0) {
-      fd_set keys;
-      FD_ZERO(&keys);
-      FD_SET(fd, &keys);
-      struct timeval timeout = {.tv_sec = 0, .tv_usec = POLL_MS * 1000};
-      uint8_t k;
-      if (select(fd + 1, &keys, NULL, NULL, &timeout) > 0 && read(fd, &k, 1) == 1) {
-        key = k;
-      }
-    } else {
-      sys_delay(POLL_MS);
-    }
-    if (monitor_is_open()) {
-      monitor_was_open = true;
-      continue; /* the keys are the monitor's */
-    }
-    if (monitor_was_open) {
-      monitor_was_open = false;
-      draw_all();
-    }
-    if (key >= 0 && !KBD_IS_CHORD(key)) {
+    int key = wait_key(fd);
+    receive();
+    if (key >= 0 && !KBD_IS_CHORD(key) && !monitor_is_open()) { /* else the keys are the monitor's */
       if (!on_key((uint8_t)key)) {
         break;
       }
-      draw_all();
+      s_redraw = true;
     }
-    poll_port();
-    if (s_dirty && sys_millis() - s_changed >= SAVE_MS) {
-      uart_db9_save();
-      s_dirty = false;
+    if (s_redraw && sys_millis() - drawn >= DRAW_MS) {
+      s_redraw = false;
+      draw();
+      drawn = sys_millis();
     }
   }
-  if (s_dirty) {
-    uart_db9_save();
+  if (s_ok) {
+    save_settings();
   }
   if (fd >= 0) {
     close(fd);
   }
+  out("\x1b[0m");
   return 0;
 }
