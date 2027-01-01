@@ -143,6 +143,8 @@ static const char *TAG = "boot";
 #define DEV_NAME "DEV"
 /* the programs on flash (EXEC_BIN_DIR, exec.h: /bin), shown as /BIN */
 #define BIN_NAME "BIN"
+/* "USB" there is the USB flash drive, while one is plugged in */
+#define USB_NAME "USB"
 
 #define MAX_ENTRIES 512
 #define PATH_LEN    256
@@ -165,6 +167,7 @@ typedef enum {
   KIND_BUILTIN,
   KIND_DEVDIR, /* "dev" in the card's root: /dev */
   KIND_BINDIR, /* "BIN" in the card's root: the programs on flash, /bin */
+  KIND_USBDIR, /* "USB" in the card's root: the USB flash drive */
   KIND_DIR,
   KIND_ELF,
   KIND_SCRIPT, /* .py, run by UPYTHON.ELF */
@@ -178,7 +181,7 @@ typedef enum {
 
 static const char *const s_kind_fg[] = {
     [KIND_UP] = "\x1b[97m",    [KIND_BUILTIN] = "\x1b[96m", [KIND_DEVDIR] = "\x1b[97m", [KIND_BINDIR] = "\x1b[97m",
-    [KIND_DIR] = "\x1b[97m",
+    [KIND_USBDIR] = "\x1b[97m", [KIND_DIR] = "\x1b[97m",
     [KIND_DEVICE] = "\x1b[94m",
     [KIND_ELF] = "\x1b[96m",   [KIND_SCRIPT] = "\x1b[92m", [KIND_SOURCE] = "\x1b[32m", [KIND_IMAGE] = "\x1b[93m",   [KIND_SOUND] = "\x1b[95m", [KIND_TEXT] = "\x1b[37m",
     [KIND_OTHER] = "\x1b[90m",
@@ -258,6 +261,16 @@ static bool at_bin_root(void) {
   return strcmp(s_cwd, EXEC_BIN_DIR) == 0;
 }
 
+static bool at_usb_root(void) {
+  return strcmp(s_cwd, USB_FLASH_MOUNT_POINT) == 0;
+}
+
+/* On the USB flash drive? */
+static bool in_usb(void) {
+  size_t n = strlen(USB_FLASH_MOUNT_POINT);
+  return strncmp(s_cwd, USB_FLASH_MOUNT_POINT, n) == 0 && (s_cwd[n] == '\0' || s_cwd[n] == '/');
+}
+
 /* The directory as the user sees it: "/" for the card's root, "/DEV". */
 static const char *shown_path(void) {
   if (in_dev()) {
@@ -266,6 +279,11 @@ static const char *shown_path(void) {
   if (in_bin()) {
     static char shown[PATH_LEN];
     snprintf(shown, sizeof(shown), "/%s%s", BIN_NAME, s_cwd + strlen(EXEC_BIN_DIR));
+    return shown;
+  }
+  if (in_usb()) {
+    static char shown[PATH_LEN];
+    snprintf(shown, sizeof(shown), "/%s%s", USB_NAME, s_cwd + strlen(USB_FLASH_MOUNT_POINT));
     return shown;
   }
   const char *p = s_cwd + strlen(SDCARD_MOUNT_POINT);
@@ -351,6 +369,9 @@ static void scan(const char *select) {
     }
     add(DEV_NAME, KIND_DEVDIR, 0, -1);
     add(BIN_NAME, KIND_BINDIR, 0, -1);
+    if (usb_flash_state() == USB_FLASH_MOUNTED) {
+      add(USB_NAME, KIND_USBDIR, 0, -1);
+    }
   } else {
     add("..", KIND_UP, 0, -1);
   }
@@ -370,7 +391,7 @@ static void scan(const char *select) {
       char path[PATH_LEN + 260];
       snprintf(path, sizeof(path), "%s/%s", s_cwd, de->d_name);
       struct stat st;
-      if (stat(path, &st) != 0 || sdcard_is_hidden(path)) {
+      if (stat(path, &st) != 0 || (in_usb() ? usb_flash_is_hidden(path) : sdcard_is_hidden(path))) {
         continue;
       }
       bool is_dir = S_ISDIR(st.st_mode);
@@ -403,6 +424,13 @@ static void save(const char *key, const char *value) {
   }
   if (err != ESP_OK) {
     ESP_LOGW(TAG, "%s not saved: %s", key, esp_err_to_name(err));
+  }
+}
+
+/* Remember the directory for the next boot; not one on a USB drive. */
+static void save_dir(void) {
+  if (!in_usb()) {
+    save(DB_KEY_DIR, s_cwd);
   }
 }
 
@@ -448,6 +476,14 @@ static void enter_bin(void) {
   save(DB_KEY_DIR, s_cwd);
 }
 
+/* Into the USB flash drive, from the card's root. */
+static void enter_usb(void) {
+  snprintf(s_cwd, sizeof(s_cwd), "%s", USB_FLASH_MOUNT_POINT);
+  s_list.sel = 0;
+  s_list.top = 0;
+  scan(NULL);
+}
+
 /* Into directory `name`, selecting its first entry. */
 static void enter_dir(const char *name) {
   size_t len = strlen(s_cwd);
@@ -459,7 +495,7 @@ static void enter_dir(const char *name) {
   s_list.sel = 0;
   s_list.top = 0;
   scan(NULL);
-  save(DB_KEY_DIR, s_cwd);
+  save_dir();
 }
 
 /* Up one directory, selecting the one we came from. */
@@ -472,10 +508,15 @@ static void leave_dir(void) {
     scan(DEV_NAME);
     return;
   }
+  if (at_usb_root()) {
+    snprintf(s_cwd, sizeof(s_cwd), "%s", SDCARD_MOUNT_POINT);
+    scan(USB_NAME);
+    return;
+  }
   if (at_bin_root()) {
     snprintf(s_cwd, sizeof(s_cwd), "%s", SDCARD_MOUNT_POINT);
     scan(BIN_NAME);
-    save(DB_KEY_DIR, s_cwd);
+    save_dir();
     return;
   }
   char *slash = strrchr(s_cwd, '/');
@@ -483,7 +524,7 @@ static void leave_dir(void) {
   snprintf(came_from, sizeof(came_from), "%s", slash + 1);
   *slash = '\0';
   scan(came_from);
-  save(DB_KEY_DIR, s_cwd);
+  save_dir();
 }
 
 /* ---- drawing ---------------------------------------------------------- */
@@ -527,6 +568,7 @@ static void item_text(int index, char *text, size_t len, void *ctx) {
 
   const char *dot_ext =
       e->kind == KIND_UP || e->kind == KIND_BUILTIN || e->kind == KIND_DEVDIR || e->kind == KIND_BINDIR ||
+              e->kind == KIND_USBDIR ||
               e->kind == KIND_DEVICE
           ? ""
           : ext_of(e->name);
@@ -537,6 +579,7 @@ static void item_text(int index, char *text, size_t len, void *ctx) {
   if (e->kind == KIND_BUILTIN) {
     snprintf(size, sizeof(size), "BUILTIN");
   } else if (e->kind != KIND_UP && e->kind != KIND_DIR && e->kind != KIND_DEVDIR && e->kind != KIND_BINDIR &&
+             e->kind != KIND_USBDIR &&
              e->kind != KIND_DEVICE) {
     format_size(e->size, size, sizeof(size));
   }
@@ -699,6 +742,8 @@ static bool open_selected(char *path, size_t path_len, const boot_builtin_t **bu
     enter_dev();
   } else if (e->kind == KIND_BINDIR) {
     enter_bin();
+  } else if (e->kind == KIND_USBDIR) {
+    enter_usb();
   } else if (e->kind == KIND_BUILTIN) {
     *builtin = &s_builtins[e->builtin];
     save(DB_KEY_FILE, e->name);
@@ -1124,7 +1169,7 @@ static void menu_add(menu_t *m, op_t op, const char *fmt, const char *arg) {
 static bool file_menu(macjr_tty_t *tty, int fd, char *path, size_t path_len, const boot_builtin_t **builtin) {
   const entry_t *e = s_list.sel >= 0 && s_list.sel < s_count ? &s_ents[s_list.sel] : NULL;
   bool file_op = e && e->kind >= KIND_DIR && e->kind != KIND_DEVICE; /* not "..", built-ins, /dev */
-  bool can_paste = s_clip[0] && !in_dev() && !(e && (e->kind == KIND_DEVDIR || e->kind == KIND_BINDIR));
+  bool can_paste = s_clip[0] && !in_dev() && !(e && (e->kind == KIND_DEVDIR || e->kind == KIND_BINDIR || e->kind == KIND_USBDIR));
 
   /* where a paste goes: into the selected directory, else here */
   char dest[PATH_LEN + 260];
@@ -1138,7 +1183,8 @@ static bool file_menu(macjr_tty_t *tty, int fd, char *path, size_t path_len, con
   menu_t m = {0};
   snprintf(m.title, sizeof(m.title), "%s", e ? e->name : shown_path());
   if (e && e->kind != KIND_OTHER && e->kind != KIND_DEVICE) {
-    bool dir = e->kind == KIND_DIR || e->kind == KIND_UP || e->kind == KIND_DEVDIR || e->kind == KIND_BINDIR;
+    bool dir = e->kind == KIND_DIR || e->kind == KIND_UP || e->kind == KIND_DEVDIR || e->kind == KIND_BINDIR ||
+               e->kind == KIND_USBDIR;
     menu_add(&m, OP_EXEC, "%s", dir ? "3  Open" : "3  View / run");
   }
   if (file_op) {
@@ -1461,11 +1507,29 @@ void boot_select(macjr_tty_t *tty, const boot_builtin_t *builtins, int n_builtin
   header_t header;
   header_build(&header);
   draw(tty, &header);
+  bool usb_was = usb_flash_state() == USB_FLASH_MOUNTED;
 
   for (;;) {
     int key = wait_key(fd);
     if (monitor_is_open()) {
       key = -1; /* the keys are the monitor's */
+    }
+    bool usb_now = usb_flash_state() == USB_FLASH_MOUNTED;
+    if (usb_now != usb_was) { /* a USB drive came or went */
+      usb_was = usb_now;
+      if (!usb_now && in_usb()) {
+        snprintf(s_cwd, sizeof(s_cwd), "%s", SDCARD_MOUNT_POINT);
+        s_list.sel = 0;
+        s_list.top = 0;
+      }
+      if (at_root()) {
+        const entry_t *e = s_list.sel >= 0 && s_list.sel < s_count ? &s_ents[s_list.sel] : NULL;
+        snprintf(keep, sizeof(keep), "%s", e ? e->name : "");
+        scan(keep);
+        header_build(&header);
+        draw(tty, &header);
+        continue; /* a key pressed meanwhile was for the list before */
+      }
     }
     header_t now;
     header_build(&now);

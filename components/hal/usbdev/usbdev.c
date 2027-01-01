@@ -9,8 +9,11 @@
 #include "esp_log.h"
 #include "esp_private/usb_phy.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "tusb.h"
+#include "host/usbh.h"
+#include "host/usbh_pvt.h"
 
 #define TUSB_TASK_STACK 4096
 #define TUSB_TASK_PRIO 5
@@ -35,6 +38,23 @@ static volatile TaskHandle_t s_stopper;      /* port_down() waiting for the task
 static TaskHandle_t s_starter; /* usb_port_up() waiting for the host to start */
 static bool s_host_ok;
 
+/* Held while something is put into TinyUSB's queue, and while the port
+ * is marked as going down: after that the queue may be deleted. */
+static SemaphoreHandle_t s_queue_lock;
+
+bool usb_host_defer(void (*func)(void *), void *param) {
+  if (s_role != TUSB_ROLE_HOST) {
+    return false;
+  }
+  xSemaphoreTake(s_queue_lock, portMAX_DELAY);
+  bool ok = s_role == TUSB_ROLE_HOST && !s_stopper;
+  if (ok) {
+    usbh_defer_func(func, param, false);
+  }
+  xSemaphoreGive(s_queue_lock);
+  return ok;
+}
+
 static bool tusb_start(tusb_role_t role) {
   const tusb_rhport_init_t init = {.role = role, .speed = TUSB_SPEED_FULL};
   return tusb_rhport_init(0, &init);
@@ -53,6 +73,7 @@ static void tusb_task(void *arg) {
   while (!s_stopper) {
     if (host) {
       tuh_task_ext(TUSB_POLL_MS, false); /* blocks until there is USB work */
+      usb_host_poll();
     } else {
       tud_task_ext(TUSB_POLL_MS, false);
     }
@@ -81,6 +102,12 @@ static void phy_to_serial_jtag(void) {
 esp_err_t usb_port_up(tusb_role_t role) {
   if (s_role != TUSB_ROLE_INVALID) {
     return ESP_ERR_INVALID_STATE;
+  }
+  if (!s_queue_lock) {
+    s_queue_lock = xSemaphoreCreateMutex();
+    if (!s_queue_lock) {
+      return ESP_ERR_NO_MEM;
+    }
   }
   bool host = role == TUSB_ROLE_HOST;
   usb_phy_config_t phy_conf = {
@@ -132,15 +159,17 @@ void usb_port_down(void) {
   if (s_role == TUSB_ROLE_INVALID) {
     return;
   }
+  xSemaphoreTake(s_queue_lock, portMAX_DELAY);
   s_stopper = xTaskGetCurrentTaskHandle();
+  xSemaphoreGive(s_queue_lock);
   ulTaskNotifyTake(pdTRUE, portMAX_DELAY); /* the task is out of TinyUSB */
-  s_stopper = NULL;
 
   tusb_deinit(0);
   usb_del_phy(s_phy);
   s_phy = NULL;
   phy_to_serial_jtag();
   s_role = TUSB_ROLE_INVALID;
+  s_stopper = NULL;
   ESP_LOGI(TAG, "USB back to USB-Serial-JTAG");
 }
 

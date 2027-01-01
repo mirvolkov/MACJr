@@ -6,12 +6,14 @@
  * pixels in PSRAM -- with a tty of TERM_COLS x TERM_ROWS small (6x12)
  * cells on it, inside a frame with a title bar. The
  * Explorer is a window of the shell's own: the file system as a list of
- * folders and files, from the mount points (/bin, /dev, /sdcard) down. Up to
+ * folders and files, from the mount points (/bin, /dev, /sdcard,
+ * and /usbflash while a USB flash drive is plugged in, which opens a window
+ * of its own and has an icon on the desktop) down. Up to
  * MAX_WINDOWS at a time. A taskbar along the bottom has a button for each
  * window and a clock; there is no start menu yet: programs start from the
  * icons on the desktop, or from the Explorer.
  *
- * Graphic programs (IMAGEVIEWER, LIFE: the agreed ones that draw on the
+ * Graphic programs (IMAGEVIEWER, LIFE, CAM_VIEWER: the agreed ones that draw on the
  * display HAL) draw on the window's display as they would on the panel;
  * their window is the Explorer's size.
  *
@@ -68,6 +70,7 @@
 #include "monitor.h"
 #include "net.h"
 #include "sdcard.h"
+#include "usbdev.h"
 
 /* No MACJR_STACK: a stack in PSRAM is out of reach while the flash is read
  * with the cache off, and starting a program in a window reads /bin. */
@@ -257,6 +260,8 @@ static struct {
   int icon_sel; /* -1: none */
   int last_click_icon;
   unsigned last_click_ms;
+
+  usb_flash_state_t flash; /* as last seen */
 
   int mx, my; /* the pointer */
   uint8_t buttons;
@@ -537,6 +542,19 @@ static void icon_monitor(int x, int y) {
   }
 }
 
+static void icon_flash(int x, int y) {
+  fill(x + 10, y + 1, 12, 10, C_FACE); /* the plug */
+  edge(x + 10, y + 1, 12, 10, C_LIGHT, C_DARK, C_FACE, C_SHADOW);
+  fill(x + 13, y + 4, 2, 3, C_DARK);
+  fill(x + 17, y + 4, 2, 3, C_DARK);
+  fill(x + 7, y + 11, 18, 20, 0x0055AA); /* the case */
+  edge(x + 7, y + 11, 18, 20, C_LIGHT, C_DARK, 0x55AAFF, 0x003366);
+  fill(x + 10, y + 15, 12, 8, C_LIGHT); /* the label */
+  fill(x + 12, y + 17, 8, 1, C_SHADOW);
+  fill(x + 12, y + 20, 6, 1, C_SHADOW);
+  fill(x + 14, y + 26, 4, 2, 0x00FF00); /* the lamp */
+}
+
 /* What the desktop offers. Programs built for any tty size, which lay out
  * in the window's TERM_COLS x TERM_ROWS. */
 static const app_t s_apps[] = {
@@ -547,6 +565,18 @@ static const app_t s_apps[] = {
     {"Monitor", "/bin/monitor.elf", icon_monitor},
 };
 #define N_APPS ((int)(sizeof(s_apps) / sizeof(s_apps[0])))
+
+/* One more icon after them while a USB flash drive is mounted: its files. */
+static const app_t s_flash_icon = {"Flash", NULL, icon_flash};
+#define FLASH_ICON N_APPS
+
+static int n_icons(void) {
+  return N_APPS + (G.flash == USB_FLASH_MOUNTED ? 1 : 0);
+}
+
+static const app_t *icon_app(int i) {
+  return i == FLASH_ICON ? &s_flash_icon : &s_apps[i];
+}
 
 /* Icon i's cell on the desktop: columns from the left, top to bottom. */
 static rect_t icon_cell(int i) {
@@ -560,8 +590,8 @@ static rect_t icon_cell(int i) {
 static void draw_icon(int i) {
   rect_t c = icon_cell(i);
   int ix = c.x0 + (ICON_CW - ICON) / 2, iy = c.y0;
-  s_apps[i].draw(ix, iy);
-  const char *label = s_apps[i].label;
+  icon_app(i)->draw(ix, iy);
+  const char *label = icon_app(i)->label;
   int tw = text_w(label);
   if (tw > ICON_CW - 2) {
     tw = ICON_CW - 2;
@@ -1111,7 +1141,7 @@ static void draw_ask(void);
 static void draw_scene(rect_t clip) {
   G.clip = clip;
   fill(0, 0, G.w, G.desk_h, C_DESKTOP);
-  for (int i = 0; i < N_APPS; i++) {
+  for (int i = 0; i < n_icons(); i++) {
     if (!empty(meet(icon_cell(i), clip))) {
       draw_icon(i);
     }
@@ -1545,6 +1575,12 @@ static bool join(const win_t *w, const char *name, char *buf, size_t len) {
   return n >= 0 && (size_t)n < len;
 }
 
+/* Is the folder on the USB flash drive? */
+static bool on_usb_flash(const win_t *w) {
+  size_t n = strlen(USB_FLASH_MOUNT_POINT);
+  return strncmp(w->path, USB_FLASH_MOUNT_POINT, n) == 0 && (w->path[n] == '\0' || w->path[n] == '/');
+}
+
 /* Read w->path into the list; select the entry called `select` if any. */
 static void load_dir(win_t *w, const char *select) {
   w->n = 0;
@@ -1556,6 +1592,9 @@ static void load_dir(win_t *w, const char *select) {
     for (size_t i = 0; i < sizeof(roots) / sizeof(roots[0]); i++) {
       add_entry(w, roots[i], E_DIR, 0);
     }
+    if (usb_flash_state() == USB_FLASH_MOUNTED) {
+      add_entry(w, USB_FLASH_MOUNT_POINT + 1, E_DIR, 0);
+    }
   } else {
     add_entry(w, "..", E_UP, 0);
     DIR *d = opendir(w->path);
@@ -1564,6 +1603,7 @@ static void load_dir(win_t *w, const char *select) {
     }
     bool in_dev = strncmp(w->path, "/dev", 4) == 0;
     bool on_card = strncmp(w->path, "/sdcard", 7) == 0;
+    bool on_flash = on_usb_flash(w);
     struct dirent *de;
     while (d && (de = readdir(d)) != NULL) {
       const char *name = de->d_name;
@@ -1597,9 +1637,10 @@ static void load_dir(win_t *w, const char *select) {
     }
     /* FAT hidden or system ("System Volume Information") are left out, as
      * the navigator does -- asked with the folder closed. */
-    for (int i = 1; on_card && i < w->n;) {
+    for (int i = 1; (on_card || on_flash) && i < w->n;) {
       char full[PATH_LEN];
-      if (join(w, w->ents[i].name, full, sizeof(full)) && sdcard_is_hidden(full)) {
+      if (join(w, w->ents[i].name, full, sizeof(full)) &&
+          (on_card ? sdcard_is_hidden(full) : usb_flash_is_hidden(full))) {
         memmove(&w->ents[i], &w->ents[i + 1], (size_t)(w->n - i - 1) * sizeof(entry_t));
         w->n--;
       } else {
@@ -1667,7 +1708,8 @@ static void go_up(win_t *w) {
 
 /* The programs that draw on the display HAL (the agreed ones). */
 static bool is_graphic(const char *name) {
-  return strncasecmp(name, "imageviewer.elf", 16) == 0 || strncasecmp(name, "life.elf", 9) == 0;
+  return strncasecmp(name, "imageviewer.elf", 16) == 0 || strncasecmp(name, "life.elf", 9) == 0 ||
+         strncasecmp(name, "cam_viewer.elf", 15) == 0;
 }
 
 /* Open the selected entry: a folder in place, a program or a text in a
@@ -1714,6 +1756,43 @@ static void open_entry(win_t *w) {
   default:
     message("Explorer", e->name, "No program opens this.");
     break;
+  }
+}
+
+/* A USB flash drive plugged in: its icon on the desktop and a window with its
+ * files. Pulled out: the icon goes, its windows go back to the mount points. */
+static void poll_usb_flash(void) {
+  usb_flash_state_t now = usb_flash_state(), was = G.flash;
+  if (now == was) {
+    return;
+  }
+  G.flash = now;
+  bool mounted = now == USB_FLASH_MOUNTED;
+  mark(icon_cell(FLASH_ICON)); /* its icon comes or goes */
+  if (!mounted && G.icon_sel == FLASH_ICON) {
+    G.icon_sel = -1;
+  }
+  if (!mounted && G.last_click_icon == FLASH_ICON) {
+    G.last_click_icon = -1;
+  }
+  for (int i = 0; (mounted || was == USB_FLASH_MOUNTED) && i < MAX_WINDOWS; i++) {
+    win_t *w = &G.win[i];
+    if (!w->used || w->kind != WK_FILES) {
+      continue;
+    }
+    if (strcmp(w->path, "/") == 0 && w->sel >= 0 && w->sel < w->n) {
+      char keep[sizeof(w->ents[0].name)];
+      memcpy(keep, w->ents[w->sel].name, sizeof(keep));
+      load_dir(w, keep);
+    } else if (!mounted && on_usb_flash(w)) {
+      strcpy(w->path, "/");
+      load_dir(w, NULL);
+    }
+  }
+  if (mounted) {
+    open_files(USB_FLASH_MOUNT_POINT);
+  } else if (now == USB_FLASH_UNREADABLE) {
+    message("USB flash drive", "Can't be read: only", "FAT16 and FAT32 can.");
   }
 }
 
@@ -1765,7 +1844,7 @@ static int window_at(int x, int y) {
 }
 
 static int icon_at(int x, int y) {
-  for (int i = 0; i < N_APPS; i++) {
+  for (int i = 0; i < n_icons(); i++) {
     rect_t c = icon_cell(i);
     rect_t hit = rect(c.x0 + 4, c.y0, ICON_CW - 8, ICON + 4 + GH);
     if (inside(hit, x, y)) {
@@ -1786,7 +1865,12 @@ static void select_icon(int i) {
 }
 
 static void open_icon(int i) {
-  if (s_apps[i].path) {
+  if (i >= n_icons()) {
+    return; /* the flash drive's menu, and it was pulled out meanwhile */
+  }
+  if (i == FLASH_ICON) {
+    open_files(USB_FLASH_MOUNT_POINT);
+  } else if (s_apps[i].path) {
     open_term(s_apps[i].label, s_apps[i].path, NULL, false);
   } else {
     open_files("/");
@@ -2151,8 +2235,9 @@ static void context_desktop(int icon, int x, int y) {
   if (icon >= 0) {
     G.menu.icon = icon;
     menu_add("Open", MA_OPEN, 0);
-    if (s_apps[icon].path) {
-      menu_add_params(s_apps[icon].label, s_apps[icon].path, false);
+    const app_t *app = icon_app(icon);
+    if (app->path) {
+      menu_add_params(app->label, app->path, false);
     }
   } else {
     menu_add("System monitor", MA_CHORD, KEY_MK_F_K);
@@ -2562,7 +2647,7 @@ static void on_key(int key) {
   }
   if (key == KEY_MK_P_TO_X || key == KEY_MK_X_TO_P) { /* up, down */
     int i = G.icon_sel < 0 ? 0 : G.icon_sel + (key == KEY_MK_X_TO_P ? 1 : -1);
-    select_icon((i + N_APPS) % N_APPS);
+    select_icon((i + n_icons()) % n_icons());
   } else if (key == SYS_KEY_ENTER && G.icon_sel >= 0) {
     open_icon(G.icon_sel);
   } else if (key == SYS_KEY_ESC) {
@@ -2615,6 +2700,7 @@ int main(int argc, char *argv[], macjr_tty_t *tty) {
   G.last_click_icon = -1;
   G.press_win = -1;
   G.clock_min = -1;
+  G.flash = usb_flash_state(); /* one already in is no news */
   G.wifi = -2; /* unknown: the first poll draws the fan */
   G.menu.win = -1;
   G.menu.icon = -1;
@@ -2652,6 +2738,7 @@ int main(int argc, char *argv[], macjr_tty_t *tty) {
     }
     poll_windows();
     poll_wifi();
+    poll_usb_flash();
     timers();
     render();
     if (G.chord) { /* the menu's F + key, now that the screen is without it */

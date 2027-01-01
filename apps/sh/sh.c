@@ -134,7 +134,7 @@ static void resolve(const sh_t *sh, const char *path, char *out, size_t len) {
 
 /* "/" itself can't be listed (the VFS has no root directory): these are
  * what is mounted there, those that open. */
-static const char *const ROOTS[] = {"bin", "dev", "sdcard"};
+static const char *const ROOTS[] = {"bin", "dev", "sdcard", "usbflash"};
 
 static bool root_has(const char *name) {
   char path[16];

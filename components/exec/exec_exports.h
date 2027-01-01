@@ -7,6 +7,7 @@
 #include <sys/select.h>
 #include <sys/termios.h>
 #include <sys/types.h>
+#include "usbdev.h"
 
 #include "esp_elf.h"
 #include "freertos/FreeRTOS.h"
@@ -66,6 +67,9 @@ bool exec_monitor_is_open(void);
 /* sdcard_open_raw() for a program: closes the db first, and the card comes
  * back (filesystem, db) when the program ends, however it ends. */
 esp_err_t exec_sdcard_open_raw(sdmmc_card_t **out);
+/* No forced kill inside them: they hold the camera driver's lock. */
+esp_err_t exec_usb_cam_start(const usb_cam_mode_t *mode);
+void exec_usb_cam_stop(void);
 
 /* Hardware a program takes (exec_hw.c): the same calls, noting the ADC
  * units, calibrations, PWM channels and UARTs, which are freed, stopped or

@@ -224,6 +224,17 @@ const struct esp_elfsym g_exec_exports[] = {
   ESP_ELFSYM_EXPORT(usbdev_msc_status),
   ESP_ELFSYM_EXPORT(png_decode_file),
   ESP_ELFSYM_EXPORT(jpeg_decode_file),
+  ESP_ELFSYM_EXPORT(jpeg_decode_mem),
+  ESP_ELFSYM_EXPORT(usb_host_active),
+  ESP_ELFSYM_EXPORT(usb_host_device),
+  ESP_ELFSYM_EXPORT(usb_flash_state),
+  ESP_ELFSYM_EXPORT(usb_flash_is_hidden),
+  ESP_ELFSYM_EXPORT(usb_cam_modes),
+  EXEC_EXPORT_AS(usb_cam_start, exec_usb_cam_start),
+  ESP_ELFSYM_EXPORT(usb_cam_frame),
+  ESP_ELFSYM_EXPORT(usb_cam_frame_max),
+  EXEC_EXPORT_AS(usb_cam_stop, exec_usb_cam_stop),
+  ESP_ELFSYM_EXPORT(usb_cam_stats),
 
   /* ESP-IDF / FreeRTOS */
   ESP_ELFSYM_EXPORT(esp_log),

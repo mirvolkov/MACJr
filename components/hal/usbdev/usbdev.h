@@ -37,8 +37,8 @@ void usbdev_stop(void);
 /* USB host: the OTG port as a host for one device (no hub). What is
  * plugged in is told by its descriptors; a USB keyboard types into
  * /dev/kbrd (keyboard_inject(); the mapping is in usb_kbd.c), a USB mouse
- * moves the pointer (mouse.h), a flash drive or a camera is only recognised
- * so far. The device needs 5 V on VBUS,
+ * moves the pointer (mouse.h), a flash drive is mounted (usb_flash_*
+ * below), a camera gives pictures (usb_cam_* below). The device needs 5 V on VBUS,
  * which the port doesn't supply by itself. */
 typedef enum {
   USB_HOST_OFF,   /* host mode is down */
@@ -64,6 +64,75 @@ usb_host_dev_t usb_host_device(void); /* and what is plugged in */
  * it (the TinyUSB task for plugging in and out). One listener; NULL none. */
 typedef void (*usb_host_cb_t)(usb_host_dev_t dev);
 void usb_host_set_cb(usb_host_cb_t cb);
+
+/* A USB flash drive in the host port: its FAT file system is mounted at
+ * USB_FLASH_MOUNT_POINT while it is plugged in, for reading only so far.
+ * FAT16 and FAT32, the first partition with one; not exFAT or NTFS.
+ * Pulled out, its open files fail from then on and the directory can't be
+ * opened; nothing has to be closed first. */
+#define USB_FLASH_MOUNT_POINT "/usbflash"
+
+typedef enum {
+  USB_FLASH_NONE,     /* no drive */
+  USB_FLASH_MOUNTING, /* plugged in, being read */
+  USB_FLASH_MOUNTED,
+  USB_FLASH_UNREADABLE, /* no FAT file system on it, or it doesn't answer */
+} usb_flash_state_t;
+
+usb_flash_state_t usb_flash_state(void);
+
+/* Is the file at `path` (under USB_FLASH_MOUNT_POINT) marked hidden or
+ * system? As sdcard_is_hidden() for the card. */
+bool usb_flash_is_hidden(const char *path);
+
+/* A USB camera in the host port (UVC: any webcam), full speed, over an
+ * isochronous endpoint. Pictures come whole: one with a lost packet is
+ * dropped. */
+typedef enum { USB_CAM_MJPEG, USB_CAM_YUY2 } usb_cam_format_t;
+
+typedef struct {
+  usb_cam_format_t format;
+  uint16_t width, height;
+  uint8_t format_index, frame_index; /* the camera's numbers for it */
+  uint32_t interval;                 /* between pictures, in 100 ns: the camera's default */
+} usb_cam_mode_t;
+
+/* What the plugged in camera offers, up to `max` modes into `out`: how
+ * many, 0 without a camera or if it is one we can't stream from. */
+int usb_cam_modes(usb_cam_mode_t *out, int max);
+
+/* Start the pictures, ending this program's stream before, if any. ESP_ERR_NOT_FOUND
+ * without a camera, ESP_ERR_INVALID_STATE while another program is taking
+ * pictures, ESP_ERR_NOT_SUPPORTED when it needs more of the bus than we
+ * have, ESP_ERR_NO_MEM, or ESP_FAIL if the camera refuses. Blocks up to some
+ * seconds. */
+esp_err_t usb_cam_start(const usb_cam_mode_t *mode);
+
+/* The newest picture not taken yet, into `buf`: its bytes (a JPEG file, or
+ * width * height * 2 bytes of YUY2); 0 if none came within `timeout_ms`;
+ * -1 when the stream is over (the camera unplugged) or `size` is too
+ * small. */
+int usb_cam_frame(uint8_t *buf, size_t size, uint32_t timeout_ms);
+
+/* The largest picture the started mode gives, in bytes. */
+size_t usb_cam_frame_max(void);
+
+/* End this program's stream and free its memory; nothing if it has none. */
+void usb_cam_stop(void);
+
+/* The same for the stream `task` started, if it did: for the loader, when
+ * a program's task has been deleted. */
+void usb_cam_release(void *task);
+
+typedef struct {
+  uint32_t frames;  /* whole pictures */
+  uint32_t dropped; /* damaged ones */
+  uint32_t packets; /* received, empty ones too */
+  uint32_t lost;    /* packets that didn't come */
+  uint16_t packet_size;
+} usb_cam_stats_t;
+
+void usb_cam_stats(usb_cam_stats_t *out); /* since the start of the stream */
 
 /* The card the USB drive exposes, opened raw (sdcard_open_raw). */
 void usbdev_msc_set_card(sdmmc_card_t *card);

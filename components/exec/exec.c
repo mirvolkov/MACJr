@@ -1119,6 +1119,24 @@ static void run_atexit(proc_t *p) {
   }
 }
 
+esp_err_t exec_usb_cam_start(const usb_cam_mode_t *mode) {
+  bool raised = io_begin();
+  esp_err_t ret = usb_cam_start(mode);
+  io_end(raised);
+  return ret;
+}
+
+void exec_usb_cam_stop(void) {
+  proc_t *p = current();
+  if (p) {
+    p->in_io = true; /* not io_begin(): a killed program's exit calls this too */
+  }
+  usb_cam_stop();
+  if (p) {
+    p->in_io = false;
+  }
+}
+
 esp_err_t exec_sdcard_open_raw(sdmmc_card_t **out) {
   log_suspend(); /* its records go to the card first, then wait */
   db_close(); /* its files must not outlive the mount */
@@ -1528,6 +1546,7 @@ static void delete_task(proc_t *p) {
   p->task = NULL;
   /* The task is gone; hand back anything it held mid-call. `gone` is used
    * only as an identity, never dereferenced. */
+  usb_cam_release(gone);
   if (s_kill_cleanup) {
     s_kill_cleanup(gone);
   }
